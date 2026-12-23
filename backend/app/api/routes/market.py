@@ -1,0 +1,17 @@
+from fastapi import APIRouter, UploadFile, File, HTTPException
+
+router = APIRouter(prefix="/market", tags=["market"])
+
+
+@router.post("/imports")
+async def import_competitor_data(
+    excel_or_csv: UploadFile = File(...),
+    comments_csv: UploadFile | None = File(default=None),
+):
+    if excel_or_csv.filename and not excel_or_csv.filename.lower().endswith((".xlsx", ".xls", ".csv")):
+        raise HTTPException(status_code=422, detail="竞品数据仅支持 Excel 或 CSV")
+    return {
+        "task_id": "pending",
+        "message": "导入接口已就绪，请接入异步解析任务",
+        "file": excel_or_csv.filename,
+    }
