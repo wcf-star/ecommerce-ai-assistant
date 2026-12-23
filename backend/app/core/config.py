@@ -8,12 +8,12 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     app_cors_origins: str = "http://localhost:5173"
-    database_url: str = "mysql+pymysql://ecommerce:ecommerce123@localhost:3306/ecommerce_ai"
-    redis_url: str = "redis://localhost:6379/0"
-    celery_broker_url: str = "redis://localhost:6379/1"
-    celery_result_backend: str = "redis://localhost:6379/2"
+    database_url: str = "mysql+pymysql://ecommerce:ecommerce123@127.0.0.1:3306/ecommerce_ai"
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    celery_broker_url: str = "redis://127.0.0.1:6379/1"
+    celery_result_backend: str = "redis://127.0.0.1:6379/2"
     storage_dir: str = "./storage"
-    chroma_host: str = "localhost"
+    chroma_host: str = "127.0.0.1"
     chroma_port: int = 8001
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
