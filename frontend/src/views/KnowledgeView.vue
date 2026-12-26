@@ -495,10 +495,14 @@ onMounted(loadKnowledgeData)
 
 .knowledge-heading {
   display: flex;
-  min-height: 82px;
+  min-height: 0;
+  aspect-ratio: 2560 / 173;
   align-items: center;
   gap: 10px;
-  padding: 3px 4px 11px;
+  overflow: hidden;
+  margin: -14px -22px 0;
+  padding: 8px 22px;
+  background: #e4efff url('../assets/knowledge-header.png') center top / 100% auto no-repeat;
 }
 
 .knowledge-heading > .el-icon {
@@ -1120,9 +1124,13 @@ onMounted(loadKnowledgeData)
 
 @media (max-width: 600px) {
   .knowledge-heading {
-    min-height: 68px;
+    min-height: 0;
     flex-wrap: wrap;
     gap: 7px;
+    margin-right: -12px;
+    margin-left: -12px;
+    padding: 10px 12px;
+    background-position: center top;
   }
 
   .knowledge-heading h1 {
