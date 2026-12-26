@@ -1,6 +1,13 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
 
+from app.services.market import build_analysis
+
 router = APIRouter(prefix="/market", tags=["market"])
+
+
+@router.get("/analysis")
+async def get_market_analysis(category: str = "无线蓝牙耳机"):
+    return build_analysis(category)
 
 
 @router.post("/imports")
