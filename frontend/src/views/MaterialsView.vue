@@ -11,7 +11,6 @@ import {
   CopyDocument,
   Document,
   MagicStick,
-  Position,
   UploadFilled,
 } from '@element-plus/icons-vue'
 import {
@@ -132,7 +131,6 @@ onMounted(loadHistory)
         <h1>商品定位与上架资料生成</h1>
         <p>基于竞品分析和产品特点，生成精准的商品定位与完整上架资料</p>
       </div>
-      <el-icon class="materials-heading-art"><Position /></el-icon>
     </header>
 
     <div class="materials-grid">
@@ -318,15 +316,14 @@ onMounted(loadHistory)
 .materials-heading {
   position: relative;
   display: flex;
-  min-height: 108px;
+  min-height: 0;
+  aspect-ratio: 2560 / 173;
   align-items: center;
   gap: 20px;
   overflow: hidden;
   margin: -14px -22px 14px;
-  padding: 18px 26px;
-  background:
-    linear-gradient(90deg, rgba(240, 246, 255, 0.97) 0%, rgba(234, 243, 255, 0.87) 55%, rgba(211, 231, 255, 0.72) 100%),
-    #e7f1ff;
+  padding: 6px 26px;
+  background: #e4efff url('../assets/materials-header.png') center top / 100% auto no-repeat;
 }
 
 .materials-heading-icon {
@@ -348,15 +345,6 @@ onMounted(loadHistory)
   color: var(--color-text);
   font-size: 16px;
   line-height: 1.5;
-}
-
-.materials-heading-art {
-  position: absolute;
-  top: 50%;
-  right: 12%;
-  transform: translateY(-50%);
-  color: rgba(57, 134, 231, 0.22);
-  font-size: 112px;
 }
 
 .materials-grid {
@@ -893,11 +881,12 @@ onMounted(loadHistory)
 
 @media (max-width: 600px) {
   .materials-heading {
-    min-height: 96px;
+    min-height: 0;
     margin-right: -12px;
     margin-left: -12px;
     padding: 12px 15px;
     gap: 12px;
+    background-position: center top;
   }
 
   .materials-heading-icon {
@@ -911,11 +900,6 @@ onMounted(loadHistory)
   .materials-heading p {
     max-width: 300px;
     font-size: 13px;
-  }
-
-  .materials-heading-art {
-    right: -15px;
-    font-size: 78px;
   }
 
   .product-form-card,

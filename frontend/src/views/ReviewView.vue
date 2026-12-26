@@ -392,12 +392,17 @@ onMounted(loadData)
 }
 
 .review-heading {
+  position: relative;
   display: flex;
-  min-height: 74px;
+  min-height: 0;
+  aspect-ratio: 2560 / 173;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 2px 4px 13px;
+  overflow: hidden;
+  margin: -14px -22px 14px;
+  padding: 10px 22px;
+  background: #e4efff url('../assets/review-header.png') center top / 100% auto no-repeat;
 }
 
 .review-heading h1 {
@@ -1029,6 +1034,11 @@ onMounted(loadData)
 @media (max-width: 600px) {
   .review-heading {
     align-items: flex-start;
+    min-height: 0;
+    margin-right: -12px;
+    margin-left: -12px;
+    padding: 12px;
+    background-position: center top;
   }
 
   .review-heading h1 {

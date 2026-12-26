@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import {
   ChatDotRound,
   CircleCheckFilled,
-  DataAnalysis,
   Headset,
   Histogram,
   List,
@@ -57,7 +56,6 @@ onMounted(() => loadAnalysis())
         <h1>市场分析</h1>
         <p>导入竞品数据，分析市场趋势、价格分布与用户关注点</p>
       </div>
-      <el-icon class="heading-visual" aria-hidden="true"><DataAnalysis /></el-icon>
     </header>
 
     <div class="source-row">
@@ -254,14 +252,13 @@ onMounted(() => loadAnalysis())
 .page-heading {
   position: relative;
   display: flex;
-  min-height: 82px;
+  min-height: 0;
+  aspect-ratio: 2560 / 173;
   align-items: center;
   overflow: hidden;
   margin: -14px -22px 0;
-  padding: 11px 22px;
-  background:
-    linear-gradient(90deg, rgba(241, 246, 255, 0.98) 0%, rgba(241, 246, 255, 0.86) 43%, rgba(213, 231, 255, 0.44) 100%),
-    linear-gradient(120deg, #eff5ff, #d9eaff);
+  padding: 5px 22px;
+  background: #e4efff url('../assets/market-header.png') center top / 100% auto no-repeat;
 }
 
 .heading-copy {
@@ -284,18 +281,6 @@ onMounted(() => loadAnalysis())
   font-size: 16px;
   font-weight: 500;
   line-height: 1.6;
-}
-
-.heading-visual {
-  position: absolute;
-  top: 50%;
-  right: 9%;
-  width: 84px;
-  height: 84px;
-  transform: translateY(-50%);
-  color: rgba(39, 125, 231, 0.56);
-  font-size: 76px;
-  filter: drop-shadow(0 5px 10px rgba(64, 133, 222, 0.18));
 }
 
 .source-row {
@@ -1137,7 +1122,7 @@ onMounted(() => loadAnalysis())
 
 @media (max-width: 600px) {
   .page-heading {
-    min-height: 66px;
+    min-height: 0;
     margin-right: -12px;
     margin-left: -12px;
     padding-right: 12px;
@@ -1151,11 +1136,6 @@ onMounted(() => loadAnalysis())
   .heading-copy p {
     max-width: 260px;
     font-size: 13px;
-  }
-
-  .heading-visual {
-    right: -18px;
-    opacity: 0.5;
   }
 
   .source-card {

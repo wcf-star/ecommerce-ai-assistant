@@ -100,7 +100,7 @@ const activeMenu = computed(() => route.path)
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #173565;
+  background: #172341;
   transition: width 0.2s ease;
 }
 
