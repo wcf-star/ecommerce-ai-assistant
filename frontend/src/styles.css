@@ -1,0 +1,69 @@
+:root {
+  --font-sans: "PingFang SC", "Microsoft YaHei", "微软雅黑", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-title: #173a75;
+  --color-text: #344563;
+  --color-muted: #6c7d98;
+  --color-helper: #8795ac;
+  --color-primary: #1769d2;
+  --color-page-bg: #eef4ff;
+  --color-card: #ffffff;
+  --color-border: #e3eaf5;
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: 16px;
+  --el-font-weight-primary: 600;
+  --el-font-weight-secondary: 500;
+  --el-color-primary: var(--color-primary);
+  --el-border-color: var(--color-border);
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+button,
+input,
+textarea,
+select,
+.el-button,
+.el-input,
+.el-select,
+.el-menu,
+.el-dropdown-menu {
+  font-family: var(--font-sans);
+}
+
+body {
+  min-width: 360px;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font-size: inherit;
+}
+
+.el-button {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.el-menu-item {
+  font-size: 16px;
+  font-weight: 600;
+}
