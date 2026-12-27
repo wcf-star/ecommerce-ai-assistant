@@ -106,6 +106,7 @@ def build_analysis(category_name: str) -> dict:
             "buyers": _format_buyers(p.sales_count),
             "category": category.name,
             "highlights": "、".join(top) or "—",
+            "image": f"/storage/{p.main_image_local}" if p.main_image_local else None,
         })
 
     return {

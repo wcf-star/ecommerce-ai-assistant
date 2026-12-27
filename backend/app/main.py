@@ -1,5 +1,8 @@
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
 from app.core.config import get_settings
@@ -21,3 +24,8 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+
+# 暴露本地存储目录（竞品主图等静态资源）
+_storage_dir = Path(__file__).resolve().parents[2] / "storage"
+if _storage_dir.exists():
+    app.mount("/storage", StaticFiles(directory=str(_storage_dir)), name="storage")

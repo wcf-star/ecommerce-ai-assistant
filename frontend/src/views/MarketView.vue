@@ -71,6 +71,8 @@ const priceBuyerGradient = computed(() => {
 
   return `conic-gradient(${slices.join(', ')})`
 })
+const hoveredPriceBand = ref(null)
+const buyerDonutTooltipPosition = ref({ x: 0, y: 0 })
 const negativeReviewQuotes = computed(() => analysis.value?.negativeReviews ?? [])
 const negativeReviewPreview = computed(() => negativeReviewQuotes.value.slice(0, 4))
 const renderedStrategy = computed(() => strategyReport.value
@@ -80,6 +82,34 @@ const renderedStrategy = computed(() => strategyReport.value
 function formatBuyerCount(count) {
   if (count >= 10000) return `${(count / 10000).toFixed(1)}万`
   return Number(count).toLocaleString()
+}
+
+function handleBuyerDonutHover(event) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  const radius = Math.hypot(x - rect.width / 2, y - rect.height / 2) / Math.min(rect.width, rect.height)
+  if (radius < 0.35 || radius > 0.5) {
+    hoveredPriceBand.value = null
+    return
+  }
+
+  const total = priceBuyerDistribution.value.reduce((sum, band) => sum + Math.max(0, Number(band.value) || 0), 0)
+  if (!total) {
+    hoveredPriceBand.value = null
+    return
+  }
+
+  const angle = (Math.atan2(y - rect.height / 2, x - rect.width / 2) * 180 / Math.PI + 450) % 360
+  const point = angle / 360 * total
+  let position = 0
+  hoveredPriceBand.value = priceBuyerDistribution.value.find((band) => {
+    const value = Math.max(0, Number(band.value) || 0)
+    const matches = value > 0 && point >= position && point < position + value
+    position += value
+    return matches
+  }) ?? null
+  buyerDonutTooltipPosition.value = { x, y }
 }
 
 async function loadAnalysis(isRefresh = false) {
@@ -265,8 +295,10 @@ function downloadStrategyWord() {
               <div class="grid-lines"><i v-for="tick in 5" :key="tick"></i></div>
               <div class="bar-columns">
                 <div v-for="item in analysis?.priceRanges ?? []" :key="item.label" class="bar-column">
-                  <strong>{{ item.value }}%</strong>
-                  <div class="bar-track"><i :style="{ height: `${item.value * 2.5}%` }"></i></div>
+                  <div class="bar-track" :style="{ '--bar-height': `${item.value * 2.5}%` }">
+                    <strong>{{ item.value }}%</strong>
+                    <i></i>
+                  </div>
                   <span>{{ item.label }}</span>
                 </div>
               </div>
@@ -282,25 +314,32 @@ function downloadStrategyWord() {
               :style="{ background: priceBuyerGradient }"
               role="img"
               :aria-label="`各价格区间付款人数占比，总付款人数${formatBuyerCount(totalBuyerCount)}`"
+              @pointermove="handleBuyerDonutHover"
+              @pointerleave="hoveredPriceBand = null"
             >
               <div class="buyer-donut-hole">
                 <span>总付款人数</span>
                 <strong>{{ formatBuyerCount(totalBuyerCount) }}</strong>
               </div>
+              <div
+                v-if="hoveredPriceBand"
+                class="buyer-hover-tooltip"
+                :style="{ left: `${buyerDonutTooltipPosition.x}px`, top: `${buyerDonutTooltipPosition.y}px` }"
+              >
+                <strong>{{ hoveredPriceBand.label }} 元</strong>
+                <span>付款人数占比 {{ hoveredPriceBand.value }}%</span>
+              </div>
             </div>
             <div class="buyer-legend">
-              <el-tooltip
+              <div
                 v-for="(band, index) in priceBuyerDistribution"
                 :key="band.label"
-                placement="top"
-                :content="`${band.label} 元 · ${band.productCount} 款商品 · 付款人数 ${formatBuyerCount(band.buyerCount)} · 占比 ${band.value}%`"
+                class="buyer-legend-item"
               >
-                <div class="buyer-legend-item">
-                  <i :style="{ backgroundColor: priceBuyerColors[index % priceBuyerColors.length] }"></i>
-                  <span>{{ band.label }} 元</span>
-                  <strong>{{ band.value }}%</strong>
-                </div>
-              </el-tooltip>
+                <i :style="{ backgroundColor: priceBuyerColors[index % priceBuyerColors.length] }"></i>
+                <span>{{ band.label }} 元</span>
+                <strong>{{ band.value }}%</strong>
+              </div>
             </div>
           </div>
         </section>
@@ -445,7 +484,10 @@ function downloadStrategyWord() {
             <tr v-for="product in tableRows" :key="product.id">
               <td>{{ product.id }}</td>
               <td class="product-name">
-                <span class="product-thumb" aria-hidden="true"><el-icon><Monitor /></el-icon></span>
+                <span class="product-thumb" aria-hidden="true">
+                  <img v-if="product.image" :src="product.image" alt="" loading="lazy" />
+                  <el-icon v-else><Monitor /></el-icon>
+                </span>
                 <span>{{ product.name }}</span>
               </td>
               <td>{{ product.price }}</td>
@@ -847,10 +889,14 @@ function downloadStrategyWord() {
 }
 
 .bar-column strong {
+  position: absolute;
+  bottom: calc(var(--bar-height) + 4px);
+  left: 50%;
   z-index: 1;
-  margin-bottom: 3px;
+  transform: translateX(-50%);
   color: var(--color-primary);
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .bar-track {
@@ -866,6 +912,7 @@ function downloadStrategyWord() {
 .bar-track i {
   display: block;
   width: 100%;
+  height: var(--bar-height);
   min-height: 5px;
   border-radius: 4px 4px 0 0;
   background: linear-gradient(180deg, #68aff7, #3685ed);
@@ -899,6 +946,7 @@ function downloadStrategyWord() {
   place-items: center;
   border-radius: 50%;
   filter: drop-shadow(0 5px 8px rgba(49, 88, 145, 0.12));
+  cursor: crosshair;
 }
 
 .buyer-donut::before {
@@ -909,6 +957,7 @@ function downloadStrategyWord() {
   border-radius: 50%;
   background: #fff;
   content: "";
+  pointer-events: none;
 }
 
 .buyer-donut-hole {
@@ -931,6 +980,29 @@ function downloadStrategyWord() {
   font-size: clamp(14px, 1.3vw, 18px);
   font-weight: 700;
   line-height: 1.1;
+}
+
+.buyer-hover-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  min-width: max-content;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  transform: translate(9px, -50%);
+  border: 1px solid #dce7f7;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(35, 59, 101, 0.14);
+  color: #526581;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.buyer-hover-tooltip strong {
+  color: #2d4269;
+  font-size: 12px;
 }
 
 .buyer-legend {
@@ -1026,35 +1098,39 @@ function downloadStrategyWord() {
 
 .tag-panel {
   display: grid;
-  min-height: 94px;
-  grid-template-columns: 1fr 1px 1.08fr;
-  align-items: center;
-  gap: 23px;
+  min-height: 80px;
+  grid-template-columns: 1.3fr 1px 0.85fr;
+  align-items: start;
+  gap: 17px;
   margin-top: 12px;
-  padding: 12px 16px;
+  padding: 9px 16px;
 }
 
 .tag-group {
   min-width: 0;
 }
 
+.tag-group h2 {
+  min-height: 25px;
+}
+
 .tag-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 11px;
+  gap: 7px;
+  margin-top: 6px;
 }
 
 .keyword-tag {
   display: inline-flex;
-  min-height: 35px;
+  min-height: 29px;
   align-items: center;
   justify-content: center;
-  padding: 0 13px;
+  padding: 0 10px;
   border-radius: 8px;
   background: #edf4ff;
   color: #2670d3;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1062,12 +1138,13 @@ function downloadStrategyWord() {
 .keyword-tag small {
   margin-left: 4px;
   color: inherit;
-  font-size: 14px;
+  font-size: 12px;
 }
 
 .tag-divider {
   width: 1px;
-  height: 60px;
+  height: 100%;
+  min-height: 50px;
   background: #e5ebf4;
 }
 
@@ -1758,6 +1835,14 @@ function downloadStrategyWord() {
 
 .product-thumb .el-icon {
   font-size: 18px;
+}
+
+.product-thumb img {
+  display: block;
+  width: 30px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 5px;
 }
 
 .category-pill {
