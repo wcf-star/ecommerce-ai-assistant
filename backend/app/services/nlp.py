@@ -145,8 +145,8 @@ def compute_review_nlp(reviews: list[str], category_id: int) -> dict:
         review_terms.append({"label": label, "size": size, "color": ["green", "blue", "orange", "purple", "lavender"][idx % 5]})
 
     risks = [{"label": label, "value": round(cnt / total * 100) if total else 0}
-             for label, cnt in risk_counter.most_common(3)]
-    risk_reasons = [label for label, _ in risk_counter.most_common(6)]
+             for label, cnt in risk_counter.most_common(6)]
+    risk_reasons = [label for label, _ in risk_counter.most_common(8)]
 
     needs = [{"label": label, "mentions": aspect_counter.get(label, 0), "negative": cnt}
              for label, cnt in need_counter.most_common(8)]

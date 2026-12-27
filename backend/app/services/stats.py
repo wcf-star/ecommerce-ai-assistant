@@ -26,18 +26,22 @@ def _percent(part: int, total: int) -> int:
 def _price_bands(prices: list[Decimal]) -> list[dict]:
     counter: Counter[str] = Counter()
     for price in prices:
-        value = float(price)
-        for i, lo in enumerate(PRICE_EDGES):
-            hi = PRICE_EDGES[i + 1] if i + 1 < len(PRICE_EDGES) else None
-            if hi is None or value < hi:
-                counter[_band_label(lo, hi)] += 1
-                break
+        counter[_band_of(price)] += 1
     return [
         {"label": _band_label(PRICE_EDGES[i], PRICE_EDGES[i + 1] if i + 1 < len(PRICE_EDGES) else None),
          "count": counter.get(_band_label(PRICE_EDGES[i], PRICE_EDGES[i + 1] if i + 1 < len(PRICE_EDGES) else None), 0)}
         for i in range(len(PRICE_EDGES))
         if counter.get(_band_label(PRICE_EDGES[i], PRICE_EDGES[i + 1] if i + 1 < len(PRICE_EDGES) else None), 0) > 0
     ]
+
+
+def _band_of(price: Decimal) -> str:
+    value = float(price)
+    for i, lo in enumerate(PRICE_EDGES):
+        hi = PRICE_EDGES[i + 1] if i + 1 < len(PRICE_EDGES) else None
+        if hi is None or value < hi:
+            return _band_label(lo, hi)
+    return _band_label(PRICE_EDGES[-1], None)
 
 
 def compute_stats(products: list[CompetitorProduct]) -> dict:
@@ -66,6 +70,26 @@ def compute_stats(products: list[CompetitorProduct]) -> dict:
         for label, pred, color in BUYER_BANDS
     ]
 
+    # 价格区间的付款人数占比（每个价格带内商品的总付款人数 / 全部付款人数）
+    buyer_by_band: Counter[str] = Counter()
+    product_by_band: Counter[str] = Counter()
+    for p in products:
+        if p.price_yuan is None:
+            continue
+        label = _band_of(p.price_yuan)
+        buyer_by_band[label] += p.sales_count
+        product_by_band[label] += 1
+    total_buyers = sum(buyer_by_band.values())
+    price_buyer_distribution = [
+        {
+            "label": label,
+            "buyerCount": buyer_by_band[label],
+            "value": _percent(buyer_by_band[label], total_buyers),
+            "productCount": product_by_band[label],
+        }
+        for label in sorted(buyer_by_band.keys(), key=lambda x: int(x.split("-")[0].rstrip("+")))
+    ]
+
     return {
         "total": total,
         "priceRanges": price_ranges,
@@ -74,5 +98,6 @@ def compute_stats(products: list[CompetitorProduct]) -> dict:
         "priceMin": price_comparison["min"],
         "priceMax": price_comparison["max"],
         "buyerSegments": buyer_segments,
+        "priceBuyerDistribution": price_buyer_distribution,
         "priceComparison": price_comparison,
     }

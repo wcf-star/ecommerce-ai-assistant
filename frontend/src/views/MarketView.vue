@@ -48,9 +48,21 @@ const targetPages = [
 ]
 
 const tableRows = computed(() => analysis.value?.products ?? [])
+const negativeReviewQuotes = computed(() => analysis.value?.negativeReviews?.length
+  ? analysis.value.negativeReviews
+  : [
+      { id: 'mock-review-1', text: '说实话，这个耳机只能说一般，续航能力也没有多少…' },
+      { id: 'mock-review-2', text: '戴久了耳朵有点疼，舒适度一般。' },
+      { id: 'mock-review-3', text: '降噪效果不如宣传的好，地铁里还是有点吵。' },
+    ])
 const renderedStrategy = computed(() => strategyReport.value
   ? renderStrategyMarkdown(strategyReport.value.markdown)
   : '')
+
+function formatBuyerCount(count) {
+  if (count >= 10000) return `${(count / 10000).toFixed(1)}万`
+  return Number(count).toLocaleString()
+}
 
 async function loadAnalysis(isRefresh = false) {
   loading.value = true
@@ -245,21 +257,20 @@ function downloadStrategyWord() {
         </section>
 
         <section class="panel buyer-panel">
-          <h2><el-icon class="heading-icon"><PieChart /></el-icon>付款人数分布</h2>
-          <div class="buyer-content">
-            <div class="donut" aria-label="付款人数分布图">
-              <div class="donut-hole">
-                <strong>{{ analysis?.total ?? 0 }}</strong>
-                <span>件商品</span>
+          <h2><el-icon class="heading-icon"><PieChart /></el-icon>付款人数占比（按价格区间）</h2>
+          <div class="price-buyer-list">
+            <el-tooltip
+              v-for="band in analysis?.priceBuyerDistribution ?? []"
+              :key="band.label"
+              placement="top"
+              :content="`${band.label} 元 · ${band.productCount} 款商品 · 付款人数 ${formatBuyerCount(band.buyerCount)} · 占比 ${band.value}%`"
+            >
+              <div class="price-buyer-row">
+                <span class="band-label">{{ band.label }} 元</span>
+                <div class="band-track"><i :style="{ width: `${band.value}%` }"></i></div>
+                <strong>{{ band.value }}%</strong>
               </div>
-            </div>
-            <div class="buyer-legend">
-              <div v-for="segment in analysis?.buyerSegments ?? []" :key="segment.label">
-                <i :style="{ backgroundColor: segment.color }"></i>
-                <span>{{ segment.label }}</span>
-                <strong>{{ segment.value }}%</strong>
-              </div>
-            </div>
+            </el-tooltip>
           </div>
         </section>
 
@@ -317,9 +328,17 @@ function downloadStrategyWord() {
             </ul>
           </div>
           <div class="risk-reasons">
-            <h3>典型差评原因</h3>
-            <div>
-              <span v-for="reason in analysis?.riskReasons ?? []" :key="reason">{{ reason }}</span>
+            <div class="risk-reasons-heading">
+              <h3>典型差评原因</h3>
+              <button type="button" @click="ElMessage.info('查看更多评价功能后续接入')">
+                查看更多<el-icon><ArrowRight /></el-icon>
+              </button>
+            </div>
+            <div class="negative-review-list">
+              <div v-for="review in negativeReviewQuotes" :key="review.id" class="negative-review">
+                <el-icon><ChatDotRound /></el-icon>
+                <span>{{ review.text }}</span>
+              </div>
             </div>
           </div>
         </section>
@@ -817,77 +836,47 @@ function downloadStrategyWord() {
   white-space: nowrap;
 }
 
-.buyer-content {
+.price-buyer-list {
   display: flex;
   height: 160px;
-  align-items: center;
-  justify-content: space-around;
-  gap: 10px;
-  padding: 1px 2px 0 8px;
-}
-
-.donut {
-  display: grid;
-  width: 132px;
-  height: 132px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 50%;
-  background: conic-gradient(#2879ed 0 52%, #70b6ee 52% 90%, #c9b7ef 90% 100%);
-  transform: rotate(-1deg);
-}
-
-.donut-hole {
-  display: flex;
-  width: 94px;
-  height: 94px;
   flex-direction: column;
-  align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  background: #fff;
-  transform: rotate(1deg);
+  gap: 13px;
+  padding: 0 6px 0 4px;
 }
 
-.donut-hole strong {
-  color: #17366c;
-  font-size: 26px;
-  line-height: 1.1;
-}
-
-.donut-hole span {
-  margin-top: 3px;
-  color: #364c72;
-  font-size: 14px;
-}
-
-.buyer-legend {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.buyer-legend > div {
+.price-buyer-row {
   display: grid;
-  grid-template-columns: 11px minmax(0, 1fr) auto;
+  grid-template-columns: 74px minmax(0, 1fr) 42px;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
+  cursor: default;
+}
+
+.price-buyer-row .band-label {
   color: #3f5275;
   font-size: 13px;
   white-space: nowrap;
 }
 
-.buyer-legend i {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
+.price-buyer-row .band-track {
+  height: 12px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #edf3fb;
 }
 
-.buyer-legend strong {
+.price-buyer-row .band-track i {
+  display: block;
+  height: 100%;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #68aff7, #3685ed);
+}
+
+.price-buyer-row strong {
   color: #2d4269;
   font-size: 14px;
+  text-align: right;
 }
 
 .insight-panel {
@@ -1086,11 +1075,13 @@ function downloadStrategyWord() {
 .risk-summary ul {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
   margin: 0;
   padding: 0 0 0 13px;
   border-left: 1px solid #e5ebf4;
   list-style: none;
+  max-height: 118px;
+  overflow-y: auto;
 }
 
 .risk-summary li {
@@ -1124,24 +1115,63 @@ function downloadStrategyWord() {
   border-left: 1px solid #edf0f6;
 }
 
-.risk-reasons h3 {
-  margin: 0 0 11px;
+.risk-reasons-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.risk-reasons-heading h3 {
+  margin: 0;
   color: #20355d;
   font-size: 16px;
 }
 
-.risk-reasons > div {
+.risk-reasons-heading button {
   display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #4c83d5;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
 }
 
-.risk-reasons span {
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: #f0f4fb;
-  color: #34517d;
+.risk-reasons-heading button .el-icon {
   font-size: 14px;
+}
+
+.negative-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.negative-review {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: #455875;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.negative-review > .el-icon {
+  flex: 0 0 auto;
+  color: #a9c5ee;
+  font-size: 17px;
+}
+
+.negative-review > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1905,7 +1935,7 @@ function downloadStrategyWord() {
     border-left: 0;
   }
 
-  .risk-reasons h3 {
+  .risk-reasons-heading {
     margin-bottom: 7px;
   }
 

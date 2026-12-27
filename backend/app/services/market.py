@@ -113,6 +113,7 @@ def build_analysis(category_name: str) -> dict:
         "updatedAt": datetime.now().strftime("%m-%d %H:%M"),
         "priceRanges": stats["priceRanges"],
         "buyerSegments": stats["buyerSegments"],
+        "priceBuyerDistribution": stats["priceBuyerDistribution"],
         "findings": _findings(stats, title_nlp),
         "keywords": title_nlp["keywords"],
         "highlights": title_nlp["highlights"],
