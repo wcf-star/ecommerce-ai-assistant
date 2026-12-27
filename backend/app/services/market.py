@@ -59,6 +59,57 @@ def _persist_stats(category_id: int, payload: dict) -> None:
         session.commit()
 
 
+def get_product_detail(product_id: int) -> dict | None:
+    with SessionLocal() as session:
+        product = session.execute(
+            select(CompetitorProduct).where(CompetitorProduct.id == product_id)
+        ).scalar_one_or_none()
+        if product is None:
+            return None
+
+        reviews = list(session.execute(
+            select(ProductReview)
+            .where(ProductReview.product_id == product.id)
+            .order_by(ProductReview.review_date.desc(), ProductReview.id.desc())
+        ).scalars())
+        category = session.execute(
+            select(Category).where(Category.id == product.category_id)
+        ).scalar_one_or_none()
+
+    return {
+        "id": product.id,
+        "sourceItemId": product.source_item_id,
+        "rank": product.rank,
+        "name": product.title,
+        "subTitle": product.sub_title,
+        "price": _format_price(product.price_yuan),
+        "priceDesc": product.price_desc,
+        "buyers": product.sales_count,
+        "buyersRaw": product.sales_count_raw,
+        "shopName": product.shop_name,
+        "category": category.name if category else "",
+        "mainImage": f"/storage/{product.main_image_local}" if product.main_image_local else None,
+        "mainImageOriginal": product.main_image_original,
+        "itemUrl": product.item_url,
+        "reviewTotal": product.review_total,
+        "reviewCountFuzzy": product.review_count_fuzzy,
+        "tags": product.tags or [],
+        "reviews": [
+            {
+                "id": review.id,
+                "user": review.user,
+                "date": review.review_date,
+                "sku": review.sku,
+                "content": review.content,
+                "photos": review.photos or [],
+                "sellerReply": review.seller_reply,
+                "appendComment": review.append_comment,
+            }
+            for review in reviews
+        ],
+    }
+
+
 def _findings(stats: dict, title_nlp: dict) -> list[str]:
     findings = []
     bands = stats.get("priceRanges") or []
@@ -104,6 +155,7 @@ def build_analysis(category_name: str) -> dict:
             "name": p.title,
             "price": _format_price(p.price_yuan) if p.price_yuan is not None else "—",
             "buyers": _format_buyers(p.sales_count),
+            "buyerCount": p.sales_count,
             "category": category.name,
             "highlights": "、".join(top) or "—",
             "image": f"/storage/{p.main_image_local}" if p.main_image_local else None,

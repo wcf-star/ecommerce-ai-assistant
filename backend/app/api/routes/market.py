@@ -1,6 +1,6 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
 
-from app.services.market import build_analysis
+from app.services.market import build_analysis, get_product_detail
 from app.services.report import generate_report
 
 router = APIRouter(prefix="/market", tags=["market"])
@@ -9,6 +9,14 @@ router = APIRouter(prefix="/market", tags=["market"])
 @router.get("/analysis")
 async def get_market_analysis(category: str = "无线蓝牙耳机"):
     return build_analysis(category)
+
+
+@router.get("/products/{product_id}")
+async def get_market_product(product_id: int):
+    product = get_product_detail(product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="竞品商品不存在")
+    return product
 
 
 @router.get("/strategy")

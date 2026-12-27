@@ -21,3 +21,8 @@ export async function fetchMarketAnalysis(category) {
   const { data } = await api.get('/market/analysis', { params: { category } })
   return { ...data, strategy: data.strategy ?? mockStrategy }
 }
+
+export async function fetchMarketProduct(productId) {
+  const { data } = await api.get(`/market/products/${productId}`)
+  return data
+}

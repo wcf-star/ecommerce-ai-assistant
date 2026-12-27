@@ -21,7 +21,7 @@ import {
   Trophy,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { fetchMarketAnalysis } from '../api/market'
+import { fetchMarketAnalysis, fetchMarketProduct } from '../api/market'
 import { attachStrategyToPage, fetchMarketStrategyReport } from '../api/strategy'
 import marketStrategyArt from '../assets/market-strategy-art.png'
 import { renderStrategyMarkdown } from '../utils/marketStrategy'
@@ -36,6 +36,11 @@ const refreshedAt = ref('')
 const strategyDialogVisible = ref(false)
 const addStrategyDialogVisible = ref(false)
 const negativeReviewsDialogVisible = ref(false)
+const productDialogVisible = ref(false)
+const reviewsDialogVisible = ref(false)
+const productDetail = ref(null)
+const productDetailLoading = ref(false)
+const buyerSortOrder = ref('')
 const strategyLoading = ref(false)
 const strategyError = ref('')
 const strategyReport = ref(null)
@@ -49,7 +54,16 @@ const targetPages = [
   { name: 'chat', label: '智能客服' },
 ]
 
-const tableRows = computed(() => analysis.value?.products ?? [])
+const tableRows = computed(() => {
+  const rows = [...(analysis.value?.products ?? [])]
+  if (buyerSortOrder.value === 'asc') {
+    return rows.sort((a, b) => Number(a.buyerCount || 0) - Number(b.buyerCount || 0))
+  }
+  if (buyerSortOrder.value === 'desc') {
+    return rows.sort((a, b) => Number(b.buyerCount || 0) - Number(a.buyerCount || 0))
+  }
+  return rows
+})
 const priceBuyerDistribution = computed(() => analysis.value?.priceBuyerDistribution ?? [])
 const totalBuyerCount = computed(() => priceBuyerDistribution.value
   .reduce((total, band) => total + Number(band.buyerCount || 0), 0))
@@ -82,6 +96,10 @@ const renderedStrategy = computed(() => strategyReport.value
 function formatBuyerCount(count) {
   if (count >= 10000) return `${(count / 10000).toFixed(1)}万`
   return Number(count).toLocaleString()
+}
+
+function toggleBuyerSort() {
+  buyerSortOrder.value = buyerSortOrder.value === 'desc' ? 'asc' : 'desc'
 }
 
 function handleBuyerDonutHover(event) {
@@ -128,6 +146,34 @@ async function loadAnalysis(isRefresh = false) {
     ElMessage.error(error instanceof Error ? error.message : '市场数据获取失败，请稍后重试')
   } finally {
     loading.value = false
+  }
+}
+
+async function openProductDetail(product) {
+  productDialogVisible.value = true
+  productDetailLoading.value = true
+  productDetail.value = null
+  try {
+    productDetail.value = await fetchMarketProduct(product.id)
+  } catch (error) {
+    productDialogVisible.value = false
+    ElMessage.error(error instanceof Error ? error.message : '商品详情加载失败')
+  } finally {
+    productDetailLoading.value = false
+  }
+}
+
+async function openProductReviews(product) {
+  reviewsDialogVisible.value = true
+  productDetailLoading.value = true
+  productDetail.value = null
+  try {
+    productDetail.value = await fetchMarketProduct(product.id)
+  } catch (error) {
+    reviewsDialogVisible.value = false
+    ElMessage.error(error instanceof Error ? error.message : '商品评价加载失败')
+  } finally {
+    productDetailLoading.value = false
   }
 }
 
@@ -474,7 +520,18 @@ function downloadStrategyWord() {
               <th class="serial-col">序号</th>
               <th class="name-col">商品标题</th>
               <th>价格（元）</th>
-              <th>付款人数</th>
+              <th
+                class="sortable-buyer-header"
+                :aria-sort="buyerSortOrder === 'asc' ? 'ascending' : buyerSortOrder === 'desc' ? 'descending' : 'none'"
+              >
+                <button type="button" @click="toggleBuyerSort">
+                  付款人数
+                  <span class="sort-indicator" :class="{ active: buyerSortOrder }">
+                    <i :class="{ active: buyerSortOrder === 'asc' }">▲</i>
+                    <i :class="{ active: buyerSortOrder === 'desc' }">▼</i>
+                  </span>
+                </button>
+              </th>
               <th>商品分类</th>
               <th class="highlights-col">核心卖点</th>
               <th>操作</th>
@@ -495,9 +552,9 @@ function downloadStrategyWord() {
               <td><span class="category-pill">{{ product.category }}</span></td>
               <td class="product-highlights">{{ product.highlights }}</td>
               <td class="actions">
-                <button @click="ElMessage.info(`查看商品：${product.name}`)">查看</button>
+                <button @click="openProductDetail(product)">查看</button>
                 <i></i>
-                <button @click="ElMessage.info('评价详情将在接入后端接口后开放')">查看评价</button>
+                <button @click="openProductReviews(product)">查看评价</button>
               </td>
             </tr>
           </tbody>
@@ -571,6 +628,78 @@ function downloadStrategyWord() {
           <span class="negative-review-text">{{ review.text }}</span>
         </div>
         <el-empty v-if="!negativeReviewQuotes.length" description="暂无差评" />
+      </div>
+    </el-dialog>
+
+    <el-dialog
+      v-model="productDialogVisible"
+      title="商品详情"
+      width="min(720px, 94vw)"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div v-if="productDetailLoading" class="detail-loading">
+        <el-icon class="is-loading"><Refresh /></el-icon>正在加载商品详情...
+      </div>
+      <div v-else-if="productDetail" class="product-detail">
+        <div class="product-detail-main">
+          <div class="product-detail-image">
+            <img v-if="productDetail.mainImage" :src="productDetail.mainImage" alt="商品主图" />
+            <el-icon v-else><Monitor /></el-icon>
+          </div>
+          <div class="product-detail-summary">
+            <h3>{{ productDetail.name }}</h3>
+            <p v-if="productDetail.subTitle">{{ productDetail.subTitle }}</p>
+            <dl>
+              <div><dt>价格</dt><dd><strong>￥{{ productDetail.price }}</strong><span v-if="productDetail.priceDesc"> {{ productDetail.priceDesc }}</span></dd></div>
+              <div><dt>付款人数</dt><dd>{{ productDetail.buyersRaw || productDetail.buyers }}</dd></div>
+              <div><dt>店铺</dt><dd>{{ productDetail.shopName || '—' }}</dd></div>
+              <div><dt>评价数</dt><dd>{{ productDetail.reviewCountFuzzy || productDetail.reviewTotal || 0 }}</dd></div>
+              <div><dt>商品排名</dt><dd>{{ productDetail.rank || '—' }}</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="product-detail-tags">
+          <span v-for="tag in productDetail.tags" :key="tag">{{ tag }}</span>
+        </div>
+        <el-link v-if="productDetail.itemUrl" :href="productDetail.itemUrl" target="_blank" type="primary">
+          查看商品原链接
+        </el-link>
+      </div>
+    </el-dialog>
+
+    <el-dialog
+      v-model="reviewsDialogVisible"
+      :title="productDetail ? `${productDetail.name} - 商品评价` : '商品评价'"
+      width="min(820px, 94vw)"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div v-if="productDetailLoading" class="detail-loading">
+        <el-icon class="is-loading"><Refresh /></el-icon>正在加载商品评价...
+      </div>
+      <div v-else class="product-reviews">
+        <article v-for="review in productDetail?.reviews ?? []" :key="review.id" class="product-review-item">
+          <header>
+            <div>
+              <strong>{{ review.user || '匿名用户' }}</strong>
+              <span v-if="review.sku">{{ review.sku }}</span>
+            </div>
+            <time>{{ review.date || '—' }}</time>
+          </header>
+          <p>{{ review.content || '暂无评价内容' }}</p>
+          <div v-if="review.photos?.length" class="review-photos">
+            <img v-for="(photo, index) in review.photos" :key="`${review.id}-${index}`" :src="photo" :alt="`评价图片 ${index + 1}`" />
+          </div>
+          <div v-if="review.appendComment" class="append-comment">
+            <strong>追评</strong>
+            <span>{{ typeof review.appendComment === 'string' ? review.appendComment : review.appendComment.content }}</span>
+          </div>
+          <div v-if="review.sellerReply" class="seller-reply">
+            <strong>商家回复：</strong>{{ review.sellerReply }}
+          </div>
+        </article>
+        <el-empty v-if="!productDetail?.reviews?.length" description="暂无商品评价" />
       </div>
     </el-dialog>
   </section>
@@ -1374,6 +1503,165 @@ function downloadStrategyWord() {
   word-break: break-all;
 }
 
+.detail-loading {
+  display: flex;
+  min-height: 180px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #6680a6;
+}
+
+.product-detail-main {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 20px;
+}
+
+.product-detail-image {
+  display: grid;
+  width: 180px;
+  height: 180px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #edf3fc;
+  color: #7895bb;
+}
+
+.product-detail-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.product-detail-summary h3 {
+  margin: 2px 0 8px;
+  color: #233b67;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.product-detail-summary p {
+  margin: 0 0 10px;
+  color: #6b7d99;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.product-detail-summary dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.product-detail-summary dl div {
+  display: flex;
+  gap: 8px;
+  color: #61748f;
+  font-size: 14px;
+}
+
+.product-detail-summary dt {
+  flex: 0 0 auto;
+  color: #8795aa;
+}
+
+.product-detail-summary dd {
+  margin: 0;
+}
+
+.product-detail-summary dd strong {
+  color: #ed6868;
+  font-size: 17px;
+}
+
+.product-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 10px;
+}
+
+.product-detail-tags span {
+  padding: 4px 9px;
+  border-radius: 12px;
+  background: #edf4ff;
+  color: #3977c7;
+  font-size: 13px;
+}
+
+.product-reviews {
+  display: flex;
+  max-height: 62vh;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.product-review-item {
+  padding: 14px;
+  border: 1px solid #edf0f5;
+  border-radius: 10px;
+  background: #fcfdff;
+}
+
+.product-review-item header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #6f8099;
+  font-size: 13px;
+}
+
+.product-review-item header div {
+  display: flex;
+  gap: 10px;
+}
+
+.product-review-item header strong {
+  color: #354d73;
+  font-size: 14px;
+}
+
+.product-review-item p {
+  margin: 10px 0;
+  color: #405474;
+  font-size: 14px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.review-photos {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.review-photos img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 7px;
+}
+
+.append-comment,
+.seller-reply {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: #fff7e8;
+  color: #7a6642;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.seller-reply {
+  background: #eef5ff;
+  color: #526d91;
+}
+
 .strategy-panel,
 .products-panel {
   margin-top: 12px;
@@ -1793,6 +2081,41 @@ function downloadStrategyWord() {
 
 .product-table th {
   font-weight: 700;
+}
+
+.sortable-buyer-header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sortable-buyer-header button:hover {
+  color: #2678dc;
+}
+
+.sort-indicator {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0;
+  line-height: 7px;
+  color: #9eacc0;
+  font-size: 8px;
+}
+
+.sort-indicator i {
+  font-style: normal;
+  opacity: 0.45;
+}
+
+.sort-indicator i.active {
+  color: #2678dc;
+  opacity: 1;
 }
 
 .product-table th:first-child {
