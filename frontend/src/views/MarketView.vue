@@ -27,6 +27,7 @@ import marketStrategyArt from '../assets/market-strategy-art.png'
 import { renderStrategyMarkdown } from '../utils/marketStrategy'
 
 const categories = ['无线蓝牙耳机', '智能手表', '机械键盘', '电竞显示器']
+const priceBuyerColors = ['#4388ec', '#57b6df', '#5cc5ae', '#9bce71', '#f2bb62', '#ef936e', '#a18be0', '#e17cb2', '#91a3ba']
 const selectedCategory = ref(categories[0])
 const activeTab = ref('analysis')
 const analysis = ref(null)
@@ -49,7 +50,29 @@ const targetPages = [
 ]
 
 const tableRows = computed(() => analysis.value?.products ?? [])
+const priceBuyerDistribution = computed(() => analysis.value?.priceBuyerDistribution ?? [])
+const totalBuyerCount = computed(() => priceBuyerDistribution.value
+  .reduce((total, band) => total + Number(band.buyerCount || 0), 0))
+const priceBuyerGradient = computed(() => {
+  const total = priceBuyerDistribution.value.reduce((sum, band) => sum + Math.max(0, Number(band.value) || 0), 0)
+  if (!total) return '#edf2f8'
+
+  let position = 0
+  const slices = priceBuyerDistribution.value
+    .map((band, index) => {
+      const value = Math.max(0, Number(band.value) || 0)
+      if (!value) return null
+      const start = position / total * 100
+      position += value
+      const end = position / total * 100
+      return `${priceBuyerColors[index % priceBuyerColors.length]} ${start}% ${end}%`
+    })
+    .filter(Boolean)
+
+  return `conic-gradient(${slices.join(', ')})`
+})
 const negativeReviewQuotes = computed(() => analysis.value?.negativeReviews ?? [])
+const negativeReviewPreview = computed(() => negativeReviewQuotes.value.slice(0, 4))
 const renderedStrategy = computed(() => strategyReport.value
   ? renderStrategyMarkdown(strategyReport.value.markdown)
   : '')
@@ -253,19 +276,32 @@ function downloadStrategyWord() {
 
         <section class="panel buyer-panel">
           <h2><el-icon class="heading-icon"><PieChart /></el-icon>付款人数占比（按价格区间）</h2>
-          <div class="price-buyer-list">
-            <el-tooltip
-              v-for="band in analysis?.priceBuyerDistribution ?? []"
-              :key="band.label"
-              placement="top"
-              :content="`${band.label} 元 · ${band.productCount} 款商品 · 付款人数 ${formatBuyerCount(band.buyerCount)} · 占比 ${band.value}%`"
+          <div class="buyer-content">
+            <div
+              class="buyer-donut"
+              :style="{ background: priceBuyerGradient }"
+              role="img"
+              :aria-label="`各价格区间付款人数占比，总付款人数${formatBuyerCount(totalBuyerCount)}`"
             >
-              <div class="price-buyer-row">
-                <span class="band-label">{{ band.label }} 元</span>
-                <div class="band-track"><i :style="{ width: `${band.value}%` }"></i></div>
-                <strong>{{ band.value }}%</strong>
+              <div class="buyer-donut-hole">
+                <span>总付款人数</span>
+                <strong>{{ formatBuyerCount(totalBuyerCount) }}</strong>
               </div>
-            </el-tooltip>
+            </div>
+            <div class="buyer-legend">
+              <el-tooltip
+                v-for="(band, index) in priceBuyerDistribution"
+                :key="band.label"
+                placement="top"
+                :content="`${band.label} 元 · ${band.productCount} 款商品 · 付款人数 ${formatBuyerCount(band.buyerCount)} · 占比 ${band.value}%`"
+              >
+                <div class="buyer-legend-item">
+                  <i :style="{ backgroundColor: priceBuyerColors[index % priceBuyerColors.length] }"></i>
+                  <span>{{ band.label }} 元</span>
+                  <strong>{{ band.value }}%</strong>
+                </div>
+              </el-tooltip>
+            </div>
           </div>
         </section>
 
@@ -330,7 +366,7 @@ function downloadStrategyWord() {
               </button>
             </div>
             <div class="negative-review-list">
-              <div v-for="review in negativeReviewQuotes" :key="review.id" class="negative-review">
+              <div v-for="review in negativeReviewPreview" :key="review.id" class="negative-review">
                 <el-icon><ChatDotRound /></el-icon>
                 <span>{{ review.text }}</span>
               </div>
@@ -846,46 +882,87 @@ function downloadStrategyWord() {
   white-space: nowrap;
 }
 
-.price-buyer-list {
+.buyer-content {
   display: flex;
   height: 160px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 13px;
-  padding: 0 6px 0 4px;
-}
-
-.price-buyer-row {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr) 42px;
   align-items: center;
-  gap: 10px;
-  cursor: default;
+  justify-content: center;
+  gap: clamp(10px, 1.4vw, 20px);
 }
 
-.price-buyer-row .band-label {
-  color: #3f5275;
-  font-size: 13px;
+.buyer-donut {
+  position: relative;
+  display: grid;
+  width: clamp(108px, 10vw, 132px);
+  aspect-ratio: 1;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  filter: drop-shadow(0 5px 8px rgba(49, 88, 145, 0.12));
+}
+
+.buyer-donut::before {
+  position: absolute;
+  width: 70%;
+  height: 70%;
+  border: 1px solid #edf2f8;
+  border-radius: 50%;
+  background: #fff;
+  content: "";
+}
+
+.buyer-donut-hole {
+  position: relative;
+  display: flex;
+  max-width: 78%;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.buyer-donut-hole span {
+  color: #7889a2;
+  font-size: 11px;
   white-space: nowrap;
 }
 
-.price-buyer-row .band-track {
-  height: 12px;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #edf3fb;
+.buyer-donut-hole strong {
+  color: #233b65;
+  font-size: clamp(14px, 1.3vw, 18px);
+  font-weight: 700;
+  line-height: 1.1;
 }
 
-.price-buyer-row .band-track i {
-  display: block;
-  height: 100%;
-  border-radius: 6px;
-  background: linear-gradient(90deg, #68aff7, #3685ed);
+.buyer-legend {
+  display: flex;
+  min-width: 0;
+  max-height: 158px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
 }
 
-.price-buyer-row strong {
+.buyer-legend-item {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  color: #526581;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.buyer-legend-item i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.buyer-legend-item strong {
   color: #2d4269;
-  font-size: 14px;
+  font-size: 12px;
   text-align: right;
 }
 
@@ -1046,9 +1123,9 @@ function downloadStrategyWord() {
   min-width: 0;
   height: 100%;
   flex: 1.18;
-  grid-template-columns: 120px 112px minmax(132px, 1fr);
+  grid-template-columns: 82px minmax(0, 1fr);
   align-items: center;
-  gap: 11px;
+  gap: 8px 10px;
 }
 
 .risk-summary h2 {
@@ -1059,8 +1136,8 @@ function downloadStrategyWord() {
 .risk-ring {
   position: relative;
   display: grid;
-  width: 94px;
-  height: 94px;
+  width: 80px;
+  height: 80px;
   place-items: center;
   border-radius: 50%;
   background: conic-gradient(#f08a6e 0 30%, #f6bd8e 30% 78%, #f08a6e 78% 100%);
@@ -1068,8 +1145,8 @@ function downloadStrategyWord() {
 
 .risk-ring::before {
   position: absolute;
-  width: 76px;
-  height: 76px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   background: #fff;
   content: "";
@@ -1084,22 +1161,25 @@ function downloadStrategyWord() {
 
 .risk-summary ul {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 6px;
   margin: 0;
-  padding: 0 0 0 13px;
-  border-left: 1px solid #e5ebf4;
+  padding: 0;
   list-style: none;
-  max-height: 118px;
-  overflow-y: auto;
 }
 
 .risk-summary li {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid #f5e3e0;
+  border-radius: 7px;
+  background: #fff8f6;
   color: #3c4d70;
-  font-size: 14px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1770,7 +1850,7 @@ function downloadStrategyWord() {
   }
 
   .risk-summary {
-    grid-template-columns: 100px 100px minmax(125px, 1fr);
+    grid-template-columns: 72px minmax(0, 1fr);
   }
 }
 
@@ -1942,27 +2022,24 @@ function downloadStrategyWord() {
 
   .risk-summary {
     flex: auto;
-    grid-template-columns: 82px 88px minmax(120px, 1fr);
-    gap: 6px;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 6px 8px;
   }
 
   .risk-ring {
-    width: 76px;
-    height: 76px;
+    width: 68px;
+    height: 68px;
   }
 
   .risk-ring::before {
-    width: 62px;
-    height: 62px;
-  }
-
-  .risk-summary ul {
-    padding-left: 8px;
+    width: 56px;
+    height: 56px;
   }
 
   .risk-summary li {
     gap: 4px;
-    font-size: 13px;
+    padding: 4px 6px;
+    font-size: 12px;
   }
 
   .risk-summary li > .el-icon {
