@@ -1,4 +1,4 @@
-"""把采集到的竞品 JSON + 图片导入 MySQL。
+"""把采集到的竞品 JSON + 图片导入 MySQL（含数据清洗）。
 
 用法（在 backend/ 目录下）：
     .venv/Scripts/python.exe -m scripts.import_competitors \
@@ -9,9 +9,7 @@
 
 import argparse
 import json
-import re
 import shutil
-from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -19,25 +17,10 @@ from sqlalchemy import delete, select
 import app.models  # noqa: F401
 from app.db.session import SessionLocal
 from app.models import Category, CompetitorProduct, ProductReview
+from app.services.cleaning import is_valid_review, is_valid_title, parse_sales_count, to_price
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORAGE = REPO_ROOT / "storage"
-
-
-def parse_sales_count(raw: str) -> int:
-    """解析 '8000+人付款' / '6万+人付款' / '10万+人付款' 等为整数。"""
-    if raw is None or not str(raw).strip():
-        raise ValueError("付款人数为空")
-    text = str(raw).strip()
-    if "万" in text:
-        m = re.match(r"([\d.]+)\s*万", text)
-        if m:
-            return int(Decimal(m.group(1)) * 10000)
-        raise ValueError(f"无法解析万级付款人数: {raw!r}")
-    m = re.search(r"(\d+)", text)
-    if m:
-        return int(m.group(1))
-    raise ValueError(f"无法解析付款人数: {raw!r}")
 
 
 def clean(value):
@@ -93,7 +76,9 @@ def main() -> None:
     storage = Path(args.storage)
 
     created = updated = skipped = 0
+    skipped_empty_title = 0
     reviews_inserted = 0
+    reviews_filtered = 0
     images_copied = 0
     errors = []
 
@@ -111,8 +96,13 @@ def main() -> None:
                 continue
             seen_ids.add(item_id)
 
+            title = item.get("title")
+            if not is_valid_title(title):
+                skipped_empty_title += 1  # 空标题 / 过短标题
+                continue
+
             try:
-                price = Decimal(str(item["priceYuan"]))
+                price = to_price(item["priceYuan"])  # 价格为负/无法解析则抛异常
                 sales_count = parse_sales_count(item.get("salesCount"))
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{item_id}: {exc}")
@@ -133,7 +123,7 @@ def main() -> None:
 
             if existing is not None:
                 existing.rank = item.get("rank")
-                existing.title = item.get("title")
+                existing.title = title
                 existing.sub_title = clean(item.get("subTitle"))
                 existing.price_yuan = price
                 existing.price_desc = clean(item.get("priceDesc"))
@@ -153,7 +143,7 @@ def main() -> None:
                     category_id=category.id,
                     source_item_id=item_id,
                     rank=item.get("rank"),
-                    title=item.get("title"),
+                    title=title,
                     sub_title=clean(item.get("subTitle")),
                     price_yuan=price,
                     price_desc=clean(item.get("priceDesc")),
@@ -177,12 +167,16 @@ def main() -> None:
             session.execute(delete(ProductReview).where(ProductReview.product_id == existing.id))
 
             for review in item.get("reviews") or []:
+                content = review.get("content")
+                if not is_valid_review(content):
+                    reviews_filtered += 1  # 无效评价（空/纯符号/过短）
+                    continue
                 session.add(ProductReview(
                     product_id=existing.id,
                     user=clean(review.get("user")),
                     review_date=clean(review.get("date")),
                     sku=clean(review.get("sku")),
-                    content=clean(review.get("content")),
+                    content=clean(content),
                     photos=review.get("photos") or [],
                     seller_reply=clean(review.get("sellerReply")),
                     append_comment=clean(review.get("appendComment")),
@@ -193,8 +187,8 @@ def main() -> None:
         category_id = category.id
 
     print(f"品类：{args.category}（{category_id}）")
-    print(f"商品：新增 {created}，更新 {updated}，跳过重复 {skipped}")
-    print(f"评价：导入 {reviews_inserted} 条")
+    print(f"商品：新增 {created}，更新 {updated}，跳过重复 {skipped}，跳过空标题 {skipped_empty_title}")
+    print(f"评价：导入 {reviews_inserted} 条，过滤无效 {reviews_filtered} 条")
     print(f"图片：拷贝 {images_copied} 张 -> {storage / 'images' / args.category}")
     if errors:
         print(f"错误 {len(errors)} 条：")

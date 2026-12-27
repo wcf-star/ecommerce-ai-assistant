@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import StrategyAttachmentNotice from '../components/StrategyAttachmentNotice.vue'
 import {
   ArrowDown,
   Bell,
@@ -81,6 +82,7 @@ const activeMenu = computed(() => route.path)
       </el-header>
 
       <el-main class="main-content">
+        <StrategyAttachmentNotice />
         <router-view />
       </el-main>
     </el-container>

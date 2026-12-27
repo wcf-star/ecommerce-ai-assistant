@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     chroma_host: str = "127.0.0.1"
     chroma_port: int = 8001
+    model_gateway_base_url: str = ""
+    model_gateway_api_key: str = ""
+    model_name: str = ""
+    vision_model_name: str = ""
+    embedding_model_name: str = "bge-m3"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

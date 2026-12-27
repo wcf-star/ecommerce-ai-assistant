@@ -1,9 +1,13 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  ArrowRight,
   ChatDotRound,
   CircleCheckFilled,
+  Download,
+  Document,
+  FolderAdd,
   Headset,
   Histogram,
   List,
@@ -14,9 +18,13 @@ import {
   PriceTag,
   Refresh,
   StarFilled,
+  Trophy,
   WarningFilled,
 } from '@element-plus/icons-vue'
 import { fetchMarketAnalysis } from '../api/market'
+import { attachStrategyToPage, fetchMarketStrategyReport } from '../api/strategy'
+import marketStrategyArt from '../assets/market-strategy-art.png'
+import { renderStrategyMarkdown } from '../utils/marketStrategy'
 
 const categories = ['无线蓝牙耳机', '智能手表', '机械键盘', '电竞显示器']
 const selectedCategory = ref(categories[0])
@@ -24,8 +32,25 @@ const activeTab = ref('analysis')
 const analysis = ref(null)
 const loading = ref(false)
 const refreshedAt = ref('')
+const strategyDialogVisible = ref(false)
+const addStrategyDialogVisible = ref(false)
+const strategyLoading = ref(false)
+const strategyError = ref('')
+const strategyReport = ref(null)
+const strategyContentRef = ref(null)
+const targetPage = ref('')
+const attachingStrategy = ref(false)
+const targetPages = [
+  { name: 'materials', label: '商品定位与上架资料生成' },
+  { name: 'review', label: '审核中心' },
+  { name: 'knowledge', label: '知识库' },
+  { name: 'chat', label: '智能客服' },
+]
 
 const tableRows = computed(() => analysis.value?.products ?? [])
+const renderedStrategy = computed(() => strategyReport.value
+  ? renderStrategyMarkdown(strategyReport.value.markdown)
+  : '')
 
 async function loadAnalysis(isRefresh = false) {
   loading.value = true
@@ -47,6 +72,115 @@ async function loadAnalysis(isRefresh = false) {
 }
 
 onMounted(() => loadAnalysis())
+
+async function openStrategyReport() {
+  strategyDialogVisible.value = true
+  strategyError.value = ''
+  if (strategyReport.value?.category === selectedCategory.value) return
+
+  strategyLoading.value = true
+  try {
+    strategyReport.value = await fetchMarketStrategyReport(selectedCategory.value)
+  } catch (error) {
+    strategyError.value = error instanceof Error ? error.message : '策略报告加载失败'
+  } finally {
+    strategyLoading.value = false
+  }
+}
+
+async function retryStrategyReport() {
+  strategyReport.value = null
+  await openStrategyReport()
+}
+
+function openAddStrategyDialog() {
+  targetPage.value = ''
+  addStrategyDialogVisible.value = true
+}
+
+async function confirmAddStrategy() {
+  if (!strategyReport.value) {
+    ElMessage.error('策略报告尚未加载，无法添加')
+    return
+  }
+  if (!targetPage.value) {
+    ElMessage.warning('请选择目标页面')
+    return
+  }
+  attachingStrategy.value = true
+  try {
+    await attachStrategyToPage(strategyReport.value, targetPage.value)
+    addStrategyDialogVisible.value = false
+    ElMessage.success('策略已添加到目标页面')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '添加策略失败')
+  } finally {
+    attachingStrategy.value = false
+  }
+}
+
+function reportFileName(extension) {
+  const category = strategyReport.value?.category ?? 'market-strategy'
+  const safeCategory = category.replace(/[\\/:*?"<>|]/g, '_')
+  return `${safeCategory}-市场策略.${extension}`
+}
+
+async function downloadStrategyPdf() {
+  await nextTick()
+  if (!strategyContentRef.value || strategyLoading.value || strategyError.value) {
+    ElMessage.error('策略报告尚未准备好，无法导出 PDF')
+    return
+  }
+  const content = strategyContentRef.value
+  const previousMaxHeight = content.style.maxHeight
+  const previousOverflow = content.style.overflow
+  try {
+    content.style.maxHeight = 'none'
+    content.style.overflow = 'visible'
+    await nextTick()
+    const { default: html2pdf } = await import('html2pdf.js')
+    await html2pdf()
+      .set({
+        margin: [12, 12, 14, 12],
+        filename: reportFileName('pdf'),
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'] },
+      })
+      .from(content)
+      .save()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? `PDF 导出失败：${error.message}` : 'PDF 导出失败')
+  } finally {
+    content.style.maxHeight = previousMaxHeight
+    content.style.overflow = previousOverflow
+  }
+}
+
+function downloadStrategyWord() {
+  if (!strategyReport.value || strategyLoading.value || strategyError.value) {
+    ElMessage.error('策略报告尚未准备好，无法导出 Word')
+    return
+  }
+  try {
+    const documentHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+      body{font-family:"Microsoft YaHei",sans-serif;color:#344563;line-height:1.7}
+      h1,h2,h3{color:#213e70}table{width:100%;border-collapse:collapse}
+      th,td{border:1px solid #dce5f2;padding:8px;text-align:left}
+      blockquote{border-left:4px solid #8bb8f5;padding-left:12px;color:#687d9c}
+    </style></head><body>${renderedStrategy.value}</body></html>`
+    const blob = new Blob(['\ufeff', documentHtml], { type: 'application/msword;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = reportFileName('doc')
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? `Word 导出失败：${error.message}` : 'Word 导出失败')
+  }
+}
 </script>
 
 <template>
@@ -136,8 +270,8 @@ onMounted(() => loadAnalysis())
               <li v-for="finding in analysis?.findings ?? []" :key="finding">{{ finding }}</li>
             </ul>
           </div>
-          <div class="earbud-art" role="img" aria-label="商品示意图">
-            <el-icon><Headset /></el-icon>
+          <div class="earbud-art">
+            <img :src="marketStrategyArt" alt="市场趋势上升示意图" />
           </div>
         </section>
       </div>
@@ -192,14 +326,57 @@ onMounted(() => loadAnalysis())
       </div>
     </template>
 
-    <section class="panel products-panel">
+    <section v-if="activeTab === 'analysis'" class="panel strategy-panel">
+      <div class="strategy-heading">
+        <h2><el-icon><Trophy /></el-icon>市场机会与产品策略 <span>核心建议</span></h2>
+        <el-button type="primary" round @click="openStrategyReport">
+          查看完整策略<el-icon><ArrowRight /></el-icon>
+        </el-button>
+      </div>
+      <div class="strategy-content">
+        <section class="opportunity-card">
+          <div class="opportunity-copy">
+            <span class="opportunity-rank"><el-icon><Opportunity /></el-icon>机会方向 {{ analysis?.strategy?.opportunityRank }}</span>
+            <div class="opportunity-title">
+              <h3>{{ analysis?.strategy?.opportunityTitle }}</h3>
+              <span>{{ analysis?.strategy?.priority }}</span>
+            </div>
+            <p>{{ analysis?.strategy?.opportunitySummary }}</p>
+          </div>
+          <el-icon class="opportunity-art" aria-hidden="true"><Headset /></el-icon>
+        </section>
+        <section class="strategy-price">
+          <h3><el-icon><PriceTag /></el-icon>建议测试价格带</h3>
+          <strong>{{ analysis?.strategy?.recommendedPriceRange }}</strong>
+          <p>{{ analysis?.strategy?.priceBasis }}</p>
+        </section>
+        <section class="strategy-reasons">
+          <h3>机会依据</h3>
+          <ul>
+            <li v-for="reason in analysis?.strategy?.opportunityReasons ?? []" :key="reason">
+              <el-icon><CircleCheckFilled /></el-icon>{{ reason }}
+            </li>
+          </ul>
+        </section>
+        <section class="strategy-product">
+          <h3>产品画像建议</h3>
+          <dl>
+            <div><dt>产品形态：</dt><dd>{{ analysis?.strategy?.productForm }}</dd></div>
+            <div><dt>核心卖点：</dt><dd>{{ analysis?.strategy?.coreSellingPoints }}</dd></div>
+            <div><dt>价格定位：</dt><dd>{{ analysis?.strategy?.pricePositioning }}</dd></div>
+          </dl>
+        </section>
+      </div>
+    </section>
+
+    <section v-else class="panel products-panel">
       <div class="products-heading">
         <h2>
           <el-icon class="heading-icon"><List /></el-icon>
-          {{ activeTab === 'analysis' ? '竞品商品列表' : '原始竞品数据' }}
+          原始竞品数据
           <span class="product-count">（共 {{ analysis?.total ?? 0 }} 条）</span>
         </h2>
-        <span v-if="activeTab === 'raw'" class="raw-hint">当前展示部分竞品数据</span>
+        <span class="raw-hint">当前展示部分竞品数据</span>
       </div>
       <div class="table-scroll">
         <table class="product-table">
@@ -235,6 +412,60 @@ onMounted(() => loadAnalysis())
         </table>
       </div>
     </section>
+
+    <el-dialog
+      v-model="strategyDialogVisible"
+      title="AI 市场分析报告"
+      width="min(1120px, 94vw)"
+      top="4vh"
+      class="strategy-report-dialog"
+      :close-on-click-modal="false"
+    >
+      <div class="strategy-report-toolbar">
+        <span v-if="strategyReport">品类：{{ strategyReport.category }}</span>
+        <div>
+          <el-button :disabled="strategyLoading || !!strategyError" @click="downloadStrategyPdf">
+            <el-icon><Download /></el-icon>下载 PDF
+          </el-button>
+          <el-button :disabled="strategyLoading || !!strategyError" @click="downloadStrategyWord">
+            <el-icon><Document /></el-icon>下载 Word
+          </el-button>
+          <el-button type="primary" :disabled="strategyLoading || !!strategyError" @click="openAddStrategyDialog">
+            <el-icon><FolderAdd /></el-icon>添加到其它页面
+          </el-button>
+        </div>
+      </div>
+      <div v-if="strategyLoading" class="strategy-report-state">
+        <el-icon class="is-loading"><Refresh /></el-icon>正在加载 AI 分析报告...
+      </div>
+      <el-result
+        v-else-if="strategyError"
+        icon="error"
+        title="报告加载失败"
+        :sub-title="strategyError"
+      >
+        <template #extra><el-button type="primary" @click="retryStrategyReport">重试</el-button></template>
+      </el-result>
+      <article v-else ref="strategyContentRef" class="strategy-markdown-body" v-html="renderedStrategy"></article>
+    </el-dialog>
+
+    <el-dialog
+      v-model="addStrategyDialogVisible"
+      title="添加策略到其它页面"
+      width="480px"
+      append-to-body
+    >
+      <p class="add-strategy-description">选择需要引用这份市场策略的目标页面。</p>
+      <el-radio-group v-model="targetPage" class="target-page-options">
+        <el-radio v-for="page in targetPages" :key="page.name" :value="page.name">
+          {{ page.label }}
+        </el-radio>
+      </el-radio-group>
+      <template #footer>
+        <el-button @click="addStrategyDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="attachingStrategy" @click="confirmAddStrategy">确认添加</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -701,18 +932,20 @@ onMounted(() => loadAnalysis())
 .earbud-art {
   display: grid;
   width: 29%;
+  aspect-ratio: 1;
   min-width: 105px;
   flex: 0 0 auto;
   overflow: hidden;
   place-items: center;
   border-radius: 10px;
-  background: linear-gradient(145deg, #c7e0ff, #9ec8fa);
+  background: #b8d2fa;
 }
 
-.earbud-art .el-icon {
-  color: rgba(255, 255, 255, 0.94);
-  font-size: 76px;
-  filter: drop-shadow(0 8px 8px rgba(69, 117, 180, 0.24));
+.earbud-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .tag-panel {
@@ -912,8 +1145,378 @@ onMounted(() => loadAnalysis())
   white-space: nowrap;
 }
 
+.strategy-panel,
 .products-panel {
   margin-top: 12px;
+}
+
+.strategy-panel {
+  padding: 14px 16px 16px;
+  border-color: #e1eaf8;
+  background: linear-gradient(120deg, #fff 0%, #f6f9ff 100%);
+}
+
+.strategy-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.strategy-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  color: #203b70;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.strategy-heading h2 > .el-icon {
+  color: #e7a844;
+  font-size: 24px;
+}
+
+.strategy-heading h2 > span {
+  padding: 4px 10px;
+  border-radius: 14px;
+  background: #e8f0ff;
+  color: #3977db;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.strategy-heading .el-button {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.strategy-heading .el-button .el-icon {
+  margin-left: 5px;
+}
+
+.strategy-content {
+  display: grid;
+  min-height: 150px;
+  grid-template-columns: 1.55fr 0.82fr 1.15fr 1.12fr;
+  align-items: stretch;
+  gap: 12px;
+  padding: 0 1px;
+}
+
+.opportunity-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  overflow: hidden;
+  padding: 15px 18px;
+  border: 1px solid #e4edfc;
+  border-radius: 11px;
+  background:
+    radial-gradient(circle at 85% 50%, rgba(153, 190, 245, 0.45), transparent 31%),
+    linear-gradient(115deg, #e7f0ff, #f3f7ff);
+}
+
+.opportunity-art {
+  position: absolute;
+  right: 16px;
+  bottom: 13px;
+  color: rgba(65, 126, 210, 0.28);
+  font-size: 76px;
+  filter: drop-shadow(0 5px 8px rgba(65, 117, 188, 0.14));
+}
+
+.opportunity-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.opportunity-rank {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 9px;
+  color: #365b96;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.opportunity-rank .el-icon {
+  color: #ed8d50;
+  font-size: 20px;
+}
+
+.opportunity-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+
+.opportunity-title h3 {
+  margin: 0;
+  color: #244b8c;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.opportunity-title > span {
+  padding: 4px 10px;
+  border-radius: 14px;
+  background: #fff0e4;
+  color: #d78349;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.opportunity-copy p {
+  max-width: calc(100% - 54px);
+  margin: 11px 0 0;
+  color: #52698d;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.strategy-price,
+.strategy-reasons,
+.strategy-product {
+  min-width: 0;
+  padding: 8px 12px;
+}
+
+.strategy-price,
+.strategy-reasons {
+  border-right: 1px solid #dbe5f4;
+}
+
+.strategy-price h3,
+.strategy-reasons h3,
+.strategy-product h3 {
+  margin: 0 0 12px;
+  color: #2a4778;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.strategy-price h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.strategy-price h3 .el-icon {
+  color: #4888e7;
+}
+
+.strategy-price > strong {
+  display: block;
+  color: #2f66bd;
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.strategy-price p {
+  margin: 9px 0 0;
+  color: #687d9c;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.strategy-reasons ul {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.strategy-reasons li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #415676;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.strategy-reasons li .el-icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #62ad9c;
+  font-size: 16px;
+}
+
+.strategy-product dl {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+}
+
+.strategy-product dl > div {
+  display: flex;
+  align-items: flex-start;
+  color: #415676;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.strategy-product dt {
+  flex: 0 0 auto;
+  color: #526a91;
+  font-weight: 700;
+}
+
+.strategy-product dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.strategy-report-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -6px 0 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e8edf5;
+}
+
+.strategy-report-toolbar > span {
+  color: #667995;
+  font-size: 14px;
+}
+
+.strategy-report-toolbar > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.strategy-report-state {
+  display: flex;
+  min-height: 260px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #627795;
+}
+
+.strategy-markdown-body {
+  max-height: 68vh;
+  overflow: auto;
+  padding: 4px 12px 18px;
+  color: #344563;
+  font-size: 15px;
+  line-height: 1.8;
+}
+
+.strategy-markdown-body :deep(h1),
+.strategy-markdown-body :deep(h2),
+.strategy-markdown-body :deep(h3),
+.strategy-markdown-body :deep(h4) {
+  margin: 1.25em 0 0.6em;
+  color: #213e70;
+  font-weight: 700;
+  line-height: 1.4;
+  break-after: avoid;
+}
+
+.strategy-markdown-body :deep(h1) {
+  margin-top: 0;
+  font-size: 27px;
+}
+
+.strategy-markdown-body :deep(h2) {
+  padding-bottom: 7px;
+  border-bottom: 1px solid #e3eaf5;
+  font-size: 21px;
+}
+
+.strategy-markdown-body :deep(h3) {
+  font-size: 17px;
+}
+
+.strategy-markdown-body :deep(p),
+.strategy-markdown-body :deep(li) {
+  color: #465a78;
+}
+
+.strategy-markdown-body :deep(blockquote) {
+  margin: 12px 0;
+  padding: 8px 14px;
+  border-left: 4px solid #71a6ef;
+  background: #f3f7fd;
+  color: #637793;
+}
+
+.strategy-markdown-body :deep(table) {
+  width: 100%;
+  margin: 14px 0;
+  border-collapse: collapse;
+}
+
+.strategy-markdown-body :deep(th),
+.strategy-markdown-body :deep(td) {
+  padding: 8px 10px;
+  border: 1px solid #dce5f2;
+  text-align: left;
+}
+
+.strategy-markdown-body :deep(th) {
+  background: #f1f5fc;
+  color: #294876;
+}
+
+.strategy-markdown-body :deep(pre) {
+  overflow-x: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f2f5fa;
+}
+
+.add-strategy-description {
+  margin: 0 0 14px;
+  color: #687b96;
+}
+
+.target-page-options {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .strategy-report-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .strategy-report-toolbar > div {
+    justify-content: flex-start;
+  }
+
+  .strategy-markdown-body {
+    padding-right: 2px;
+    padding-left: 2px;
+    font-size: 14px;
+  }
+}
+
+.products-panel {
   padding: 13px 16px 9px;
 }
 
@@ -1078,6 +1681,22 @@ onMounted(() => loadAnalysis())
     width: 150px;
   }
 
+  .strategy-content {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .opportunity-card {
+    min-height: 150px;
+  }
+
+  .opportunity-art {
+    font-size: 66px;
+  }
+
+  .strategy-reasons {
+    border-right: 0;
+  }
+
   .risk-summary {
     grid-template-columns: 100px 100px minmax(125px, 1fr);
   }
@@ -1117,6 +1736,48 @@ onMounted(() => loadAnalysis())
 
   .risk-panel {
     min-height: 160px;
+  }
+
+  .strategy-content {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .opportunity-art {
+    right: 11px;
+    bottom: 8px;
+    font-size: 58px;
+  }
+
+  .strategy-heading {
+    align-items: flex-start;
+  }
+
+  .strategy-heading h2 {
+    flex-wrap: wrap;
+    font-size: 17px;
+  }
+
+  .strategy-heading .el-button {
+    flex: 0 0 auto;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .strategy-price,
+  .strategy-reasons,
+  .strategy-product {
+    padding: 10px 5px;
+    border-right: 0;
+    border-bottom: 1px solid #e5ebf4;
+  }
+
+  .strategy-product {
+    border-bottom: 0;
+  }
+
+  .strategy-price > strong {
+    font-size: 24px;
   }
 }
 
