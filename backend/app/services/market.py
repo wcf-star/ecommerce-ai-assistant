@@ -120,6 +120,7 @@ def build_analysis(category_name: str) -> dict:
         "reviewTerms": review_nlp["reviewTerms"],
         "risks": review_nlp["risks"],
         "riskReasons": review_nlp["riskReasons"],
+        "negativeReviews": review_nlp["negativeReviews"],
         "products": products_out,
         "strategy": strategy,
         "stats": stats,

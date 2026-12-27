@@ -85,9 +85,22 @@ def get_risk_rules(category_id: int) -> dict[str, list[str]]:
     return rules
 
 
+_NEGATION_CHARS = "不没无勿别"
+
+
 def classify_sentiment(text: str) -> str:
     pos = sum(1 for w in POSITIVE_WORDS if w in text)
-    neg = sum(1 for w in NEGATIVE_WORDS if w in text)
+    neg = 0
+    for w in NEGATIVE_WORDS:
+        start = 0
+        while True:
+            idx = text.find(w, start)
+            if idx == -1:
+                break
+            # 被否定前缀修饰的负面词不计为负面（如「不差」「没断连」「不掉」）
+            if idx == 0 or text[idx - 1] not in _NEGATION_CHARS:
+                neg += 1
+            start = idx + len(w)
     if pos > neg:
         return "positive"
     if neg > pos:
@@ -123,18 +136,26 @@ def compute_review_nlp(reviews: list[str], category_id: int) -> dict:
     aspect_counter = Counter()
     need_counter = Counter()  # 需求标签 = 该关注点被负面提及的次数
     risk_counter = Counter()
+    negative_reviews = []
 
-    for content in cleaned:
-        sentiment_counter[classify_sentiment(content)] += 1
+    for idx, content in enumerate(cleaned):
+        sentiment = classify_sentiment(content)
+        sentiment_counter[sentiment] += 1
         for aspect in aspects:
             if aspect in content:
                 aspect_counter[aspect] += 1
-        for label, words in risk_rules.items():
-            if any(w in content for w in words):
-                risk_counter[label] += 1
-        for aspect in aspects:
-            if aspect in content and classify_sentiment(content) == "negative":
-                need_counter[aspect] += 1
+        matched = [label for label, words in risk_rules.items() if any(w in content for w in words)]
+        for label in matched:
+            risk_counter[label] += 1
+        if sentiment == "negative":
+            for aspect in aspects:
+                if aspect in content:
+                    need_counter[aspect] += 1
+            negative_reviews.append({
+                "id": idx,
+                "text": content,
+                "reason": matched[0] if matched else "综合体验",
+            })
 
     total = len(cleaned)
     max_aspect = max(aspect_counter.values()) if aspect_counter else 1
@@ -158,4 +179,5 @@ def compute_review_nlp(reviews: list[str], category_id: int) -> dict:
         "sentiment": {k: round(v / total * 100) if total else 0 for k, v in sentiment_counter.items()},
         "needs": needs,
         "reviewCount": total,
+        "negativeReviews": negative_reviews,
     }

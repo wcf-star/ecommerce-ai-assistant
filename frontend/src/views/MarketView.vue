@@ -34,6 +34,7 @@ const loading = ref(false)
 const refreshedAt = ref('')
 const strategyDialogVisible = ref(false)
 const addStrategyDialogVisible = ref(false)
+const negativeReviewsDialogVisible = ref(false)
 const strategyLoading = ref(false)
 const strategyError = ref('')
 const strategyReport = ref(null)
@@ -48,13 +49,7 @@ const targetPages = [
 ]
 
 const tableRows = computed(() => analysis.value?.products ?? [])
-const negativeReviewQuotes = computed(() => analysis.value?.negativeReviews?.length
-  ? analysis.value.negativeReviews
-  : [
-      { id: 'mock-review-1', text: '说实话，这个耳机只能说一般，续航能力也没有多少…' },
-      { id: 'mock-review-2', text: '戴久了耳朵有点疼，舒适度一般。' },
-      { id: 'mock-review-3', text: '降噪效果不如宣传的好，地铁里还是有点吵。' },
-    ])
+const negativeReviewQuotes = computed(() => analysis.value?.negativeReviews ?? [])
 const renderedStrategy = computed(() => strategyReport.value
   ? renderStrategyMarkdown(strategyReport.value.markdown)
   : '')
@@ -330,7 +325,7 @@ function downloadStrategyWord() {
           <div class="risk-reasons">
             <div class="risk-reasons-heading">
               <h3>典型差评原因</h3>
-              <button type="button" @click="ElMessage.info('查看更多评价功能后续接入')">
+              <button type="button" @click="negativeReviewsDialogVisible = true">
                 查看更多<el-icon><ArrowRight /></el-icon>
               </button>
             </div>
@@ -484,6 +479,21 @@ function downloadStrategyWord() {
         <el-button @click="addStrategyDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="attachingStrategy" @click="confirmAddStrategy">确认添加</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="negativeReviewsDialogVisible"
+      title="所有差评"
+      width="min(760px, 94vw)"
+      append-to-body
+    >
+      <div class="negative-reviews-all">
+        <div v-for="review in negativeReviewQuotes" :key="review.id" class="negative-review-item">
+          <el-tag size="small" type="danger" effect="plain">{{ review.reason }}</el-tag>
+          <span class="negative-review-text">{{ review.text }}</span>
+        </div>
+        <el-empty v-if="!negativeReviewQuotes.length" description="暂无差评" />
+      </div>
     </el-dialog>
   </section>
 </template>
@@ -1173,6 +1183,38 @@ function downloadStrategyWord() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.negative-reviews-all {
+  display: flex;
+  max-height: 60vh;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.negative-review-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eef1f6;
+}
+
+.negative-review-item:last-child {
+  border-bottom: 0;
+}
+
+.negative-review-item .el-tag {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.negative-review-text {
+  color: #455875;
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: break-all;
 }
 
 .strategy-panel,
