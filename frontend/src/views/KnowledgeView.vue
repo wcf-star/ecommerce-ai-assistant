@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import KnowledgeSearchDrawer from '../components/KnowledgeSearchDrawer.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
@@ -19,7 +20,8 @@ import {
   View,
 } from '@element-plus/icons-vue'
 import {
-  createKnowledgeDocument,
+  addKnowledgeCategory,
+  importKnowledge,
   deleteKnowledgeDocument,
   fetchKnowledgeData,
   updateKnowledgeDocument,
@@ -32,7 +34,7 @@ const topTabs = [
   { id: '政策文档', label: '政策文档' },
   { id: '全部文档', label: '全部文档' },
 ]
-const sourceOptions = ['全部来源', 'AI 生成', '手动上传']
+const sourceOptions = ['全部来源', '审核通过转入', 'AI 生成', '手动上传']
 const statusOptions = [
   { label: '全部状态', value: 'all' },
   { label: '已生效', value: 'active' },
@@ -43,7 +45,10 @@ const statusOptions = [
 const categories = ref([])
 const documents = ref([])
 const stats = ref({ total: 0, active: 0, pending: 0 })
-const activeTab = ref('商品知识')
+const activeTab = ref('全部文档')
+const searchVisible = ref(false)
+const page = ref(1)
+const importCategory = ref('商品参数')
 const selectedCategory = ref('')
 const categorySearch = ref('')
 const keyword = ref('')
@@ -80,9 +85,9 @@ const filteredDocuments = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   return documents.value.filter((document) => {
     const matchesTab = activeTab.value === '全部文档'
-      || activeTab.value === '商品知识'
-      || (activeTab.value === '常见问题' && (document.category === '常见问题' || /常见问题|问答|FAQ/.test(document.title)))
-      || (activeTab.value === '业务规则' && ['售后服务', '物流配送'].includes(document.category))
+      || (activeTab.value === '商品知识' && ['商品知识', '商品参数', '功能特点', '使用说明'].includes(document.category))
+      || (activeTab.value === '常见问题' && document.category === '常见问题')
+      || (activeTab.value === '业务规则' && ['售后服务', '物流配送', '配送时效', '运费说明'].includes(document.category))
       || (activeTab.value === '政策文档' && ['退换货政策', '保修服务'].includes(document.category))
     const parentCategory = categories.value.find((category) => category.name === selectedCategory.value)
     const matchesCategory = !selectedCategory.value
@@ -90,9 +95,15 @@ const filteredDocuments = computed(() => {
       || parentCategory?.children.some((child) => child.name === document.category)
     const matchesStatus = statusFilter.value === 'all' || document.status === statusFilter.value
     const matchesSource = sourceFilter.value === '全部来源' || document.source === sourceFilter.value
-    const matchesQuery = !query || `${document.title} ${document.category} ${document.source}`.toLowerCase().includes(query)
+    const matchesQuery = !query || `${document.title} ${document.content} ${document.category} ${document.source}`.toLowerCase().includes(query)
     return matchesTab && matchesCategory && matchesStatus && matchesSource && matchesQuery
   })
+})
+
+const pageRows = computed(() => filteredDocuments.value.slice((page.value - 1) * 10, page.value * 10))
+watch(filteredDocuments, () => {
+  page.value = 1
+  selectedDocumentIds.value = []
 })
 
 const recentDocuments = computed(() => [...documents.value]
@@ -119,11 +130,12 @@ function chooseTab(tab) {
 }
 
 function chooseCategory(category) {
+  activeTab.value = '全部文档'
   selectedCategory.value = selectedCategory.value === category ? '' : category
 }
 
 function toggleSelectDocuments(checked) {
-  const visibleIds = filteredDocuments.value.map((document) => document.id)
+  const visibleIds = pageRows.value.map((document) => document.id)
   selectedDocumentIds.value = checked
     ? [...new Set([...selectedDocumentIds.value, ...visibleIds])]
     : selectedDocumentIds.value.filter((id) => !visibleIds.includes(id))
@@ -145,32 +157,21 @@ function shortTime(datetime) {
   return `${date} ${parts[1] ?? ''}`
 }
 
-function onImportChange(_file, fileList) {
-  importFiles.value = fileList.map(({ name, size }) => ({ name, size }))
-}
-
 async function importKnowledgeFiles() {
-  if (!importFiles.value.length) {
-    ElMessage.warning('请先选择需要导入的文件')
-    return
-  }
+  if (!importFiles.value.length) return ElMessage.warning('请先选择需要导入的文件')
   loading.value = true
   try {
-    for (const file of importFiles.value) {
-      const title = file.name.replace(/\.[^.]+$/, '')
-      const created = await createKnowledgeDocument({
-        title,
-        category: selectedCategory.value || '商品参数',
-      })
-      documents.value.unshift(created)
-    }
-    stats.value.total += importFiles.value.length
-    stats.value.active += importFiles.value.length
-    importFiles.value = []
+    await importKnowledge(importFiles.value.map(file => file.raw), importCategory.value)
     importDialog.value = false
+    chooseTab('全部文档')
+    keyword.value = ''
+    statusFilter.value = 'all'
+    sourceFilter.value = '全部来源'
+    await loadKnowledgeData()
     ElMessage.success('知识文档已导入')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '知识文档导入失败')
+    const detail = error.response?.data?.detail
+    ElMessage.error(typeof detail === 'string' ? detail : '导入失败，请检查文件格式和数量')
   } finally {
     loading.value = false
   }
@@ -187,13 +188,13 @@ async function saveDocument() {
     return
   }
   try {
-    const updated = await updateKnowledgeDocument(editingDocument.value.id, {
+    await updateKnowledgeDocument(editingDocument.value.id, {
       title: editingDocument.value.title.trim(),
       category: editingDocument.value.category,
       status: editingDocument.value.status,
+      content: editingDocument.value.content,
     })
-    const index = documents.value.findIndex((document) => document.id === updated.id)
-    if (index >= 0) documents.value[index] = updated
+    await loadKnowledgeData()
     editDialog.value = false
     ElMessage.success('文档信息已保存')
   } catch (error) {
@@ -215,10 +216,7 @@ async function removeDocument(document) {
   }
   try {
     await deleteKnowledgeDocument(document.id)
-    documents.value = documents.value.filter((item) => item.id !== document.id)
-    stats.value.total = Math.max(0, stats.value.total - 1)
-    if (document.status === 'active') stats.value.active = Math.max(0, stats.value.active - 1)
-    if (document.status === 'pending') stats.value.pending = Math.max(0, stats.value.pending - 1)
+    await loadKnowledgeData()
     ElMessage.success('文档已删除')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '文档删除失败')
@@ -235,7 +233,13 @@ async function addCategory() {
     ElMessage.warning('分类名称已存在')
     return
   }
-  categories.value.push({ id: `custom-${Date.now()}`, name, count: 0, children: [] })
+  try {
+    await addKnowledgeCategory(name)
+    await loadKnowledgeData()
+  } catch (error) {
+    ElMessage.error(error.response?.status === 409 ? '分类已存在' : '分类保存失败')
+    return
+  }
   newCategoryName.value = ''
   addCategoryDialog.value = false
   ElMessage.success('分类已添加')
@@ -261,6 +265,8 @@ onMounted(loadKnowledgeData)
       <p>管理商品知识、常见问题和业务文档，构建更专业的 AI 客服知识库</p>
       <el-button :loading="loading" aria-label="刷新知识库" @click="loadKnowledgeData"><el-icon><Refresh /></el-icon></el-button>
     </header>
+
+    <KnowledgeSearchDrawer v-model="searchVisible" @detail="openDetails" />
 
     <nav class="knowledge-tabs" aria-label="文档类型">
       <button
@@ -330,9 +336,10 @@ onMounted(loadKnowledgeData)
             <el-select v-model="sourceFilter" class="toolbar-select source-select">
               <el-option v-for="source in sourceOptions" :key="source" :label="source" :value="source" />
             </el-select>
-            <el-button type="primary" class="import-button" @click="importDialog = true">
-              <el-icon><Upload /></el-icon>批量导入
-            </el-button>
+            <div class="toolbar-actions">
+              <el-button type="primary" :icon="Upload" @click="importCategory = selectedCategory || '商品参数'; importDialog = true">批量导入</el-button>
+              <el-button type="primary" :icon="Search" @click="searchVisible = true">检索测试</el-button>
+            </div>
           </div>
 
           <div class="document-table-scroll">
@@ -342,8 +349,8 @@ onMounted(loadKnowledgeData)
                   <th class="select-col">
                     <el-checkbox
                       aria-label="选择全部文档"
-                      :model-value="filteredDocuments.length > 0 && filteredDocuments.every((document) => selectedDocumentIds.includes(document.id))"
-                      :indeterminate="filteredDocuments.some((document) => selectedDocumentIds.includes(document.id)) && !filteredDocuments.every((document) => selectedDocumentIds.includes(document.id))"
+                      :model-value="filteredDocuments.length > 0 && pageRows.every((document) => selectedDocumentIds.includes(document.id))"
+                      :indeterminate="pageRows.some((document) => selectedDocumentIds.includes(document.id)) && !pageRows.every((document) => selectedDocumentIds.includes(document.id))"
                       @change="toggleSelectDocuments"
                     />
                   </th>
@@ -357,7 +364,7 @@ onMounted(loadKnowledgeData)
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="document in filteredDocuments" :key="document.id">
+                <tr v-for="document in pageRows" :key="document.id">
                   <td class="select-col">
                     <el-checkbox
                       :model-value="selectedDocumentIds.includes(document.id)"
@@ -376,8 +383,8 @@ onMounted(loadKnowledgeData)
                   <td class="updated-date">{{ document.updatedAt }}</td>
                   <td class="document-actions">
                     <button @click="openDetails(document)"><el-icon><View /></el-icon>查看</button>
-                    <button @click="openEdit(document)"><el-icon><EditPen /></el-icon>编辑</button>
-                    <button class="delete-action" @click="removeDocument(document)"><el-icon><Delete /></el-icon>删除</button>
+                    <button v-if="!document.taskId" @click="openEdit(document)"><el-icon><EditPen /></el-icon>编辑</button>
+                    <button v-if="!document.taskId" class="delete-action" @click="removeDocument(document)"><el-icon><Delete /></el-icon>删除</button>
                   </td>
                 </tr>
                 <tr v-if="!filteredDocuments.length">
@@ -388,7 +395,7 @@ onMounted(loadKnowledgeData)
           </div>
           <footer class="document-footer">
             <span>共 {{ filteredDocuments.length }} 条文档<span v-if="selectedDocumentIds.length">，已选 {{ selectedDocumentIds.length }} 条</span></span>
-            <el-pagination size="small" layout="prev, pager, next" :total="filteredDocuments.length" :page-size="10" />
+            <el-pagination v-model:current-page="page" size="small" layout="prev, pager, next" :total="filteredDocuments.length" :page-size="10" />
           </footer>
         </section>
 
@@ -428,22 +435,16 @@ onMounted(loadKnowledgeData)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importDialog" title="批量导入知识文档" width="520px">
-      <el-upload
-        drag
-        multiple
-        :auto-upload="false"
-        :show-file-list="false"
-        accept=".doc,.docx,.pdf,.txt,.md,.xlsx,.csv"
-        :on-change="onImportChange"
-      >
+    <el-dialog v-model="importDialog" title="批量导入知识文档" width="min(520px, 94vw)" destroy-on-close @closed="importFiles = []">
+      <el-select v-model="importCategory" aria-label="导入分类" style="margin-bottom: 14px">
+        <el-option v-for="category in allCategoryNames" :key="category" :value="category" />
+      </el-select>
+      <el-upload v-model:file-list="importFiles" drag multiple :auto-upload="false" :disabled="loading"
+        accept=".docx,.txt,.md,.xlsx,.csv">
         <el-icon class="import-upload-icon"><Upload /></el-icon>
         <div class="el-upload__text">拖拽文件到此处，或 <em>点击上传</em></div>
-        <template #tip><div class="upload-tip">支持 Word、PDF、TXT、Markdown、Excel 文件</div></template>
+        <template #tip><div class="upload-tip">支持 DOCX、XLSX 和 UTF-8 编码的 TXT、MD、CSV。每次最多 10 个文件，每个不超过 5 MB、15000 字。导入后立即生效。</div></template>
       </el-upload>
-      <div v-if="importFiles.length" class="import-file-list">
-        <span v-for="file in importFiles" :key="file.name"><el-icon><Document /></el-icon>{{ file.name }}</span>
-      </div>
       <template #footer>
         <el-button @click="importDialog = false">取消</el-button>
         <el-button type="primary" :loading="loading" @click="importKnowledgeFiles">开始导入</el-button>
@@ -452,12 +453,13 @@ onMounted(loadKnowledgeData)
 
     <el-dialog v-model="editDialog" title="编辑知识文档" width="520px">
       <el-form v-if="editingDocument" label-position="top">
-        <el-form-item label="文档标题"><el-input v-model="editingDocument.title" maxlength="100" /></el-form-item>
+        <el-form-item label="文档标题"><el-input v-model="editingDocument.title" maxlength="160" /></el-form-item>
         <el-form-item label="分类">
           <el-select v-model="editingDocument.category" class="full-width">
             <el-option v-for="category in allCategoryNames" :key="category" :label="category" :value="category" />
           </el-select>
         </el-form-item>
+        <el-form-item label="正文"><el-input v-model="editingDocument.content" type="textarea" :rows="6" maxlength="15000" /></el-form-item>
         <el-form-item label="状态">
           <el-select v-model="editingDocument.status" class="full-width">
             <el-option v-for="option in statusOptions.filter((item) => item.value !== 'all')" :key="option.value" :label="option.label" :value="option.value" />
@@ -470,14 +472,16 @@ onMounted(loadKnowledgeData)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="detailDialog" title="知识文档详情" width="520px">
+    <el-dialog append-to-body v-model="detailDialog" title="知识文档详情" width="520px">
       <div v-if="detailDocument" class="document-detail">
         <h3>{{ detailDocument.title }}</h3>
+        <p v-if="detailDocument.taskId">审核任务 #{{ detailDocument.taskId }} · V{{ detailDocument.version }}</p>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ detailDocument.content }}</pre>
         <div><span>所属分类</span><strong>{{ detailDocument.category }}</strong></div>
         <div><span>文档来源</span><strong>{{ detailDocument.source }}</strong></div>
         <div><span>当前状态</span><strong>{{ statusLabel(detailDocument.status) }}</strong></div>
         <div><span>最近更新</span><strong>{{ detailDocument.updatedAt }}</strong></div>
-        <p>文档内容已导入知识库，可用于智能客服回答商品咨询、使用说明和售后相关问题。</p>
+        <p v-if="detailDocument.taskId">如需修改，请在审核中心创建新版本。</p>
       </div>
       <template #footer><el-button type="primary" @click="detailDialog = false">关闭</el-button></template>
     </el-dialog>
@@ -495,8 +499,8 @@ onMounted(loadKnowledgeData)
 
 .knowledge-heading {
   display: flex;
-  min-height: 0;
-  aspect-ratio: 2560 / 173;
+  min-height: clamp(68px, 6.76vw, 120px);
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   overflow: hidden;
@@ -696,6 +700,7 @@ onMounted(loadKnowledgeData)
 
 .document-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 14px;
@@ -720,14 +725,18 @@ onMounted(loadKnowledgeData)
   width: 160px;
 }
 
-.import-button {
-  height: 42px;
+.toolbar-actions {
+  display: flex;
+  gap: 10px;
   flex: 0 0 auto;
-  font-size: 15px;
+  margin-left: auto;
 }
 
-.import-button .el-icon {
-  margin-right: 5px;
+.toolbar-actions .el-button {
+  height: 42px;
+  margin: 0;
+  flex: 1;
+  font-size: 15px;
 }
 
 .document-table-scroll {
@@ -1029,30 +1038,6 @@ onMounted(loadKnowledgeData)
   font-size: 13px;
 }
 
-.import-file-list {
-  display: flex;
-  max-height: 130px;
-  flex-direction: column;
-  gap: 5px;
-  overflow: auto;
-  margin-top: 12px;
-}
-
-.import-file-list > span {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: #f5f8fc;
-  color: #405578;
-  font-size: 13px;
-}
-
-.import-file-list .el-icon {
-  color: #4787d8;
-}
-
 .full-width {
   width: 100%;
 }
@@ -1089,10 +1074,6 @@ onMounted(loadKnowledgeData)
 }
 
 @media (max-width: 1300px) {
-  .document-toolbar {
-    flex-wrap: wrap;
-  }
-
   .document-search {
     flex-basis: 100%;
   }
@@ -1173,8 +1154,13 @@ onMounted(loadKnowledgeData)
     width: calc(50% - 4px);
   }
 
-  .import-button {
+  .toolbar-actions {
     width: 100%;
+    gap: 8px;
+  }
+
+  .toolbar-actions .el-button {
+    padding-inline: 6px;
   }
 
   .document-card {

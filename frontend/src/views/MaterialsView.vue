@@ -1,11 +1,11 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import MaterialHistoryDetail from '../components/MaterialHistoryDetail.vue'
 import {
   Aim,
   ArrowDown,
   ArrowRight,
-  Check,
   CircleCheckFilled,
   Clock,
   CopyDocument,
@@ -14,101 +14,281 @@ import {
   UploadFilled,
 } from '@element-plus/icons-vue'
 import {
+  parseAttachment,
   fetchGeneratedMaterials,
   fetchPositioningHistory,
   generateProductMaterials,
+  submitMaterialForReview,
 } from '../api/positioning'
+import {
+  fetchPageStrategyAttachments,
+  removePageStrategyAttachment,
+} from '../api/strategy'
 
 const productParameters = ref('无线蓝牙耳机，支持降噪，续航 30 小时，Type-C 充电')
+const category = ref('无线蓝牙耳机')
+const generationError = ref('')
+const usingExampleCategory = ref(true)
+function checkExampleCategory(value) {
+  if (usingExampleCategory.value && !value.includes('耳机')) {
+    category.value = ''
+    usingExampleCategory.value = false
+  }
+}
+function generationWarning(message) {
+  generationError.value = message
+  ElMessage.warning(message)
+}
+const actor = ref(localStorage.getItem('workflow-actor') || '')
 const targetMarket = ref('国内市场')
 const targetAudience = ref('18-35 岁 年轻用户')
 const selectedFiles = ref([])
+const strategyAttachments = ref([])
 const history = ref([])
 const generated = ref(null)
 const activeTab = ref('title')
 const expanded = ref(false)
-const loading = ref(false)
+const operation = ref('')
+const loading = computed(() => !!operation.value)
+const historyError = ref(false)
+const previewLimit = computed(() => activeTab.value === 'title' ? 100 : 190)
+const hasPreview = computed(() => !!previewText.value &&
+  (activeTab.value !== 'title' || !!generated.value?.title) &&
+  (activeTab.value !== 'instructions' || !!generated.value?.instructions))
+
+function resetPreview() {
+  activeTab.value = 'title'
+  expanded.value = false
+  showBasis.value = false
+}
+
+const showBasis = ref(false)
+const historyDialogVisible = ref(false)
+const detailVisible = ref(false)
+const selectedRecord = ref(null)
+const detail = ref(null)
+const detailError = ref('')
+const resultCard = ref(null)
+let focusResult = false
+let detailRequest
+const historyFilter = ref('all')
+const filteredHistory = computed(() => historyFilter.value === 'all'
+  ? history.value
+  : history.value.filter((item) => item.status === historyFilter.value))
 const previewText = computed(() => {
   if (!generated.value) return ''
-  if (activeTab.value === 'title') return generated.value.title
-  if (activeTab.value === 'sellingPoints') return generated.value.sellingPoints.join('\n')
-  if (activeTab.value === 'detail') return generated.value.detail
+  if (activeTab.value === 'title') return generated.value.title || '标题缺失，请在审核中心补充'
+  if (activeTab.value === 'sellingPoints') return generated.value.sellingPoints?.join('\n') || ''
+  if (activeTab.value === 'instructions') return generated.value.instructions || '暂无使用说明'
+  if (activeTab.value === 'detail') return generated.value.detail || ''
   if (activeTab.value === 'parameters') {
-    return generated.value.parameters.map((item) => `${item.label}：${item.value}`).join('\n')
+    return generated.value.parameters?.map((item) => `${item.label}：${item.value}`).join('\n') || ''
   }
-  return generated.value.faq.map((item) => `Q：${item.question}\nA：${item.answer}`).join('\n\n')
+  return generated.value.faq?.map((item) => `Q：${item.question}\nA：${item.answer}`).join('\n\n') || ''
 })
 const previewTabs = [
   { id: 'title', label: '商品标题' },
   { id: 'sellingPoints', label: '卖点文案' },
   { id: 'detail', label: '详情页提纲' },
   { id: 'parameters', label: '参数表' },
+  { id: 'instructions', label: '使用说明' },
   { id: 'faq', label: 'FAQ' },
 ]
+const STATUS_LABELS = {
+  draft: '待提交审核',
+  pending_review: '待审核',
+  reviewing: '审核中',
+  approved: '已通过',
+  rejected: '已驳回',
+}
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status || '草稿'
+}
 
 async function loadHistory() {
+  if (loading.value) return
+  operation.value = 'history'
   try {
-    history.value = await fetchPositioningHistory()
+    const rows = await fetchPositioningHistory()
+    historyError.value = false
+    history.value = rows
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '历史记录加载失败')
+    historyError.value = true
+    ElMessage.error('历史记录加载失败，请检查后端服务并重试')
+  } finally {
+    operation.value = ''
   }
 }
 
-function onFileChange(_file, fileList) {
-  selectedFiles.value = fileList.map(({ name, size }) => ({ name, size }))
+async function loadStrategyAttachments() {
+  try {
+    strategyAttachments.value = await fetchPageStrategyAttachments('materials')
+  } catch (error) {
+    ElMessage.error(typeof error.response?.data?.detail === 'string' ? error.response.data.detail : error instanceof Error ? error.message : '市场策略加载失败')
+  }
 }
 
-function onFileRemove(_file, fileList) {
-  selectedFiles.value = fileList.map(({ name, size }) => ({ name, size }))
+async function removeStrategyAttachment(attachment) {
+  try {
+    await removePageStrategyAttachment(attachment.id)
+    strategyAttachments.value = strategyAttachments.value.filter((item) => item.id !== attachment.id)
+    ElMessage.success('已移除市场策略')
+  } catch (error) {
+    ElMessage.error(typeof error.response?.data?.detail === 'string' ? error.response.data.detail : error instanceof Error ? error.message : '移除市场策略失败')
+  }
 }
 
-async function generate() {
+function onFileChange(file) {
+  if (!/\.(xlsx|csv|txt)$/i.test(file.name) || file.size > 2000000 || (selectedFiles.value.length >= 5 && !selectedFiles.value.some(f => f.name === file.name))) {
+    return ElMessage.warning('支持 5 个以内的 XLSX、CSV 或 TXT，每个最多 2 MB')
+  }
+  selectedFiles.value = [...selectedFiles.value.filter(f => f.name !== file.name), file]
+}
+
+async function generate(saved = null) {
+  if (loading.value && !saved) return
+  generationError.value = ''
+  const selected = strategyAttachments.value.filter(a => a.category === category.value.trim())
+  if (!category.value.trim()) return generationWarning('请填写商品品类')
+  if (!saved && strategyAttachments.value.length && selected.length !== 1) {
+    return generationWarning('请保留一份与商品品类匹配的市场策略，或移除附件')
+  }
+  const strategy = saved || selected[0]
   if (!productParameters.value.trim()) {
-    ElMessage.warning('请先填写产品参数')
+    generationWarning('请先填写产品参数')
     return
   }
-  loading.value = true
+  operation.value = 'generate'
   try {
+    const analysisAttachments = await Promise.all(selectedFiles.value.map(parseAttachment))
+    if (analysisAttachments.reduce((sum, f) => sum + f.text.length, 0) > 24000) {
+      return generationWarning('竞品资料合计不能超过 24000 字')
+    }
     generated.value = await generateProductMaterials({
       product: productParameters.value.trim(),
       market: targetMarket.value,
       audience: targetAudience.value,
-      attachments: selectedFiles.value.map((file) => file.name),
+      category: category.value.trim(),
+      strategyMarkdown: strategy?.markdown,
+      strategyId: strategy?.reportId || undefined,
+      attachments: analysisAttachments,
     })
-    activeTab.value = 'title'
-    expanded.value = false
+    resetPreview()
     history.value.unshift({
-      id: Date.now(),
-      createdAt: new Date().toLocaleString('zh-CN', { hour12: false }).replaceAll('/', '-'),
-      product: productParameters.value.split(/[，,。；;]/)[0].slice(0, 20),
+      id: generated.value.id,
+      createdAt: generated.value.createdAt,
+      product: generated.value.product,
       position: generated.value.position,
+      market: generated.value.market,
+      audience: generated.value.audience,
+      attachments: generated.value.attachments,
+      status: generated.value.status,
     })
     ElMessage.success('商品定位与上架资料已生成')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '生成失败，请稍后重试')
+    const detail = error.response?.data?.detail
+    generationError.value = typeof detail === 'string' ? detail :
+      error.response?.status >= 500 ? '生成服务暂时不可用，请检查后端后重试' :
+      error.code === 'ECONNABORTED' ? '等待生成超时，请先刷新历史记录确认是否已保存' :
+      '生成失败，请检查产品参数、附件及网络连接后重试'
+    ElMessage.error(generationError.value)
   } finally {
-    loading.value = false
+    operation.value = ''
   }
 }
 
-async function viewHistory(item) {
-  loading.value = true
+function viewHistory(item) {
+  if (loading.value || detailVisible.value) return
+  selectedRecord.value = item
+  detailVisible.value = true
+  loadDetail()
+}
+
+async function loadDetail() {
+  detailRequest?.abort()
+  const request = new AbortController()
+  detailRequest = request
+  const item = selectedRecord.value
+  detail.value = null
+  detailError.value = ''
   try {
-    generated.value = await fetchGeneratedMaterials()
-    generated.value.product = item.product
-    activeTab.value = 'title'
-    expanded.value = false
-    ElMessage.success(`已载入「${item.product}」的生成结果`)
+    const data = await fetchGeneratedMaterials(item.id, request.signal)
+    if (request.signal.aborted) return
+    detail.value = data
+    item.status = data.status
+    item.position = data.position
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '历史资料加载失败')
+    if (request.signal.aborted) return
+    detailError.value = error.response?.status === 404
+      ? '这条记录已不存在，请返回并刷新列表。'
+      : '暂时无法加载商品资料，请稍后重试。'
+  }
+}
+
+watch(detailVisible, visible => {
+  if (!visible) detailRequest?.abort()
+})
+
+function openInResult() {
+  generated.value = detail.value
+  resetPreview()
+  focusResult = true
+  detailVisible.value = false
+}
+
+// 等弹窗恢复焦点后再定位，避免浏览器把页面重新滚回历史记录。
+function afterDialogClosed() {
+  if (!focusResult) return
+  if (historyDialogVisible.value) {
+    historyDialogVisible.value = false
+    return
+  }
+  focusResult = false
+  resultCard.value?.focus({ preventScroll: true })
+  resultCard.value?.scrollIntoView({ block: 'start' })
+}
+
+async function submitForReview() {
+  if (loading.value || !generated.value?.id) return
+  try {
+    if (!actor.value.trim()) return ElMessage.warning('请填写操作人')
+    localStorage.setItem('workflow-actor', actor.value.trim())
+    operation.value = 'submit'
+    generated.value = await submitMaterialForReview(generated.value.id, actor.value.trim())
+    const row = history.value.find((item) => item.id === generated.value.id)
+    if (row) row.status = generated.value.status
+    ElMessage.success('已提交审核')
+  } catch (error) {
+    ElMessage.error(typeof error.response?.data?.detail === 'string' ? error.response.data.detail : error instanceof Error ? error.message : '提交审核失败')
   } finally {
-    loading.value = false
+    operation.value = ''
   }
 }
 
 async function regenerate(item) {
-  productParameters.value = item.product
-  await generate()
+  if (loading.value) return
+  operation.value = 'restore'
+  try {
+    const old = await fetchGeneratedMaterials(item.id)
+    const originalParams = old.basis?.originalParams || old
+    usingExampleCategory.value = false
+    category.value = originalParams.category || ''
+    productParameters.value = old.product
+    targetMarket.value = old.market
+    targetAudience.value = old.audience
+    selectedFiles.value = old.basis?.files || []
+    if (old.attachments?.length && !selectedFiles.value.length) {
+      return ElMessage.warning('历史记录仅含附件名，请重新添加原始资料后生成')
+    }
+    await generate({
+      markdown: old.basis?.marketStrategy,
+      reportId: old.basis?.marketStrategyId,
+    })
+  } catch {
+    ElMessage.error('无法恢复原始资料')
+  } finally {
+    operation.value = ''
+  }
 }
 
 async function copyPreview() {
@@ -116,11 +296,20 @@ async function copyPreview() {
     await navigator.clipboard.writeText(previewText.value)
     ElMessage.success('已复制到剪贴板')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? `复制失败：${error.message}` : '复制失败，请检查浏览器剪贴板权限')
+    ElMessage.error(typeof error.response?.data?.detail === 'string' ? error.response.data.detail : error instanceof Error ? `复制失败：${error.message}` : '复制失败，请检查浏览器剪贴板权限')
   }
 }
 
-onMounted(loadHistory)
+onMounted(() => {
+  loadHistory()
+  loadStrategyAttachments()
+  window.addEventListener('strategy-attachments-changed', loadStrategyAttachments)
+})
+
+onUnmounted(() => {
+  detailRequest?.abort()
+  window.removeEventListener('strategy-attachments-changed', loadStrategyAttachments)
+})
 </script>
 
 <template>
@@ -136,10 +325,16 @@ onMounted(loadHistory)
     <div class="materials-grid">
       <section class="materials-card product-form-card">
         <h2><el-icon><Document /></el-icon>商品信息</h2>
-        <el-form label-position="top" @submit.prevent="generate">
+        <el-form :disabled="loading" label-position="top" @submit.prevent="generate()">
+          <el-form-item required label="商品品类">
+            <el-input v-model="category" @input="usingExampleCategory = false" maxlength="100" placeholder="填写与竞品分析一致的品类，如无线蓝牙耳机" />
+          </el-form-item>
+          <el-form-item label="操作人（提交时必填）">
+            <el-input v-model="actor" maxlength="64" placeholder="填写提交人姓名" />
+          </el-form-item>
           <el-form-item required label="产品参数">
             <el-input
-              v-model="productParameters"
+              v-model="productParameters" @input="checkExampleCategory"
               type="textarea"
               maxlength="500"
               show-word-limit
@@ -155,19 +350,34 @@ onMounted(loadHistory)
               multiple
               :auto-upload="false"
               :show-file-list="false"
-              accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp"
+              accept=".xlsx,.csv,.txt"
               :on-change="onFileChange"
-              :on-remove="onFileRemove"
             >
               <div class="upload-prompt">
                 <el-icon><UploadFilled /></el-icon>
                 <strong>点击上传文件 或 拖拽文件到此处</strong>
-                <span>支持 Excel、PDF、图片格式</span>
+                <span>支持 XLSX、UTF-8 CSV/TXT，合计最多 24000 字</span>
               </div>
             </el-upload>
             <div v-if="selectedFiles.length" class="selected-files">
-              <el-tag v-for="file in selectedFiles" :key="file.name" closable @close="selectedFiles = selectedFiles.filter((item) => item.name !== file.name)">
+              <el-tag v-for="file in selectedFiles" :key="file.name" :closable="!loading" @close="selectedFiles = selectedFiles.filter((item) => item.name !== file.name)">
                 {{ file.name }}
+              </el-tag>
+            </div>
+            <div v-if="strategyAttachments.length" class="attached-strategies">
+              <div class="attached-strategies-heading">
+                <el-icon><Document /></el-icon>
+                <strong>已添加的市场策略</strong>
+              </div>
+              <el-tag
+                v-for="attachment in strategyAttachments"
+                :key="attachment.id"
+                type="primary"
+                :closable="!loading"
+                effect="plain"
+                @close="removeStrategyAttachment(attachment)"
+              >
+                {{ attachment.title }}
               </el-tag>
             </div>
           </el-form-item>
@@ -190,25 +400,40 @@ onMounted(loadHistory)
             </el-select>
           </el-form-item>
 
-          <el-button class="generate-button" type="primary" :loading="loading" @click="generate">
+          <el-alert v-if="generationError" type="error" :title="generationError" show-icon @close="generationError = ''" />
+          <el-button class="generate-button" type="primary" :loading="operation === 'generate'" @click="generate()">
             <el-icon v-if="!loading"><MagicStick /></el-icon>
-            {{ loading ? '正在生成...' : '开始生成' }}
+            {{ operation === 'generate' ? '正在生成...' : '开始生成' }}
             <el-icon v-if="!loading"><ArrowRight /></el-icon>
           </el-button>
         </el-form>
       </section>
 
       <div class="materials-right">
-        <section class="materials-card result-card">
+        <section ref="resultCard" class="materials-card result-card" tabindex="-1">
           <div class="card-title-row">
             <h2>
               <el-icon><MagicStick /></el-icon>
               {{ generated ? '定位建议' : '生成结果' }}
             </h2>
-            <span v-if="generated" class="generated-label">基于市场数据与产品特征生成</span>
+            <div class="result-actions">
+              <span v-if="generated" class="generated-label">#{{ generated.id }} · {{ statusLabel(generated.status) }}</span>
+              <el-button
+                v-if="generated?.status === 'draft'"
+                type="primary"
+                size="small"
+                :disabled="loading"
+                :loading="operation === 'submit'"
+                @click="submitForReview"
+              >
+                提交审核
+              </el-button>
+            </div>
           </div>
 
+          <el-alert v-if="operation === 'generate'" type="info" title="正在生成商品资料，请稍候。完成后将在这里显示新结果。" :closable="false" />
           <template v-if="generated">
+            <p class="result-source">当前资料 · {{ generated.product }}</p>
             <div class="position-summary">
               <div class="position-core">
                 <el-icon><Aim /></el-icon>
@@ -220,7 +445,7 @@ onMounted(loadHistory)
               <ul>
                 <li><el-icon><CircleCheckFilled /></el-icon><span>目标人群：{{ generated.audience }}</span></li>
                 <li><el-icon><CircleCheckFilled /></el-icon><span>价格区间：{{ generated.priceRange }}</span></li>
-                <li><el-icon><CircleCheckFilled /></el-icon><span>核心卖点：{{ generated.highlights.join('、') }}</span></li>
+                <li><el-icon><CircleCheckFilled /></el-icon><span>核心卖点：{{ generated.highlights?.join('、') || '未记录' }}</span></li>
               </ul>
             </div>
 
@@ -233,28 +458,23 @@ onMounted(loadHistory)
                   :class="{ active: activeTab === tab.id }"
                   role="tab"
                   :aria-selected="activeTab === tab.id"
-                  @click="activeTab = tab.id"
+                  @click="activeTab = tab.id; expanded = false"
                 >
                   {{ tab.label }}
                 </button>
               </div>
               <div class="preview-content">
                 <div class="preview-copy-row">
-                  <div class="preview-copy-text" :class="{ 'preview-copy-text--multiline': activeTab !== 'title' }">
-                    {{ expanded ? previewText : previewText.slice(0, activeTab === 'title' ? 100 : 190) }}
-                    <span v-if="!expanded && previewText.length > (activeTab === 'title' ? 100 : 190)">...</span>
+                  <div class="preview-copy-text" :class="{ 'preview-copy-text--multiline': activeTab !== 'title', 'is-expanded': expanded }">
+                    {{ expanded ? previewText : previewText.slice(0, previewLimit) }}
+                    <span v-if="!expanded && previewText.length > previewLimit">...</span>
                   </div>
-                  <el-button class="copy-button" plain @click="copyPreview">
+                  <el-button class="copy-button" :disabled="!hasPreview" plain @click="copyPreview">
                     <el-icon><CopyDocument /></el-icon>复制
                   </el-button>
                 </div>
-                <div v-if="activeTab === 'sellingPoints'" class="selling-points">
-                  <p v-for="point in generated.sellingPoints" :key="point">
-                    <el-icon><CircleCheckFilled /></el-icon>{{ point }}
-                  </p>
-                </div>
                 <button
-                  v-if="previewText.length > (activeTab === 'title' ? 100 : 190)"
+                  v-if="previewText.length > previewLimit"
                   class="expand-button"
                   @click="expanded = !expanded"
                 >
@@ -263,9 +483,42 @@ onMounted(loadHistory)
                 </button>
               </div>
             </section>
+
+            <section v-if="generated?.basis" class="basis-section">
+              <button class="basis-heading" type="button" @click="showBasis = !showBasis">
+                <h3>生成依据</h3>
+                <el-icon><ArrowDown :class="{ 'rotate-up': showBasis }" /></el-icon>
+              </button>
+              <div v-if="showBasis" class="basis-content">
+                <div class="basis-block">
+                  <h4>原始参数</h4>
+                  <p>{{ generated.basis.originalParams?.product }}</p>
+                  <p class="basis-muted">
+                    市场：{{ generated.basis.originalParams?.market }} · 人群：{{ generated.basis.originalParams?.audience }}
+                  </p>
+                  <p v-if="generated.basis.originalParams?.attachments?.length" class="basis-muted">
+                    竞品资料：{{ generated.basis.originalParams.attachments.join('、') }}
+                  </p>
+                </div>
+                <div v-if="generated.basis.competitorAnalysis" class="basis-block">
+                  <h4>竞品分析摘要</h4>
+                  <p>
+                    样本量 {{ generated.basis.competitorAnalysis['样本量'] ?? '—' }} ·
+                    价格中位数 {{ generated.basis.competitorAnalysis['价格中位数'] ?? '—' }} 元
+                  </p>
+                  <p v-if="generated.basis.competitorAnalysis['高频卖点']?.length">
+                    高频卖点：{{ generated.basis.competitorAnalysis['高频卖点'].join('、') }}
+                  </p>
+                </div>
+                <div v-if="generated.basis.marketStrategy" class="basis-block">
+                  <h4>市场策略报告</h4>
+                  <div class="basis-markdown">{{ generated.basis.marketStrategy }}</div>
+                </div>
+              </div>
+            </section>
           </template>
 
-          <div v-else class="empty-result">
+          <div v-else-if="operation !== 'generate'" class="empty-result">
             <el-icon><Document /></el-icon>
             <strong>等待生成商品定位建议</strong>
             <p>请先完善左侧商品信息，点击开始生成，AI 将为你分析并生成定位建议。</p>
@@ -275,32 +528,97 @@ onMounted(loadHistory)
         <section class="materials-card history-card">
           <div class="card-title-row history-title-row">
             <h2><el-icon><Clock /></el-icon>历史记录</h2>
-            <button class="view-all-button" @click="ElMessage.info('已显示最近生成记录')">
+            <button class="view-all-button" :disabled="loading" @click="historyFilter = 'all'; historyDialogVisible = true; loadHistory()">
               查看全部 <el-icon><ArrowRight /></el-icon>
             </button>
           </div>
+          <el-alert v-if="historyError" title="历史记录加载失败，请点击查看全部重试" type="error" :closable="false" />
           <div class="history-table-scroll">
             <table class="materials-table history-table">
               <thead>
-                <tr><th>生成时间</th><th>产品参数</th><th>定位建议</th><th>操作</th></tr>
+                <tr><th>生成时间</th><th>产品参数</th><th>定位建议</th><th>状态</th><th>操作</th></tr>
               </thead>
               <tbody>
                 <tr v-for="item in history" :key="item.id">
-                  <td>{{ item.createdAt }}</td>
-                  <td>{{ item.product }}</td>
-                  <td>{{ item.position }}</td>
+                  <td><strong>#{{ item.id }}</strong> {{ item.createdAt }}</td>
+                  <td :title="item.product">{{ item.product }}</td>
+                  <td :title="item.position">{{ item.position }}</td>
+                  <td>{{ statusLabel(item.status) }}</td>
                   <td class="history-actions">
-                    <button @click="viewHistory(item)">查看</button>
-                    <button @click="regenerate(item)">重新生成</button>
+                    <button :disabled="loading" @click="viewHistory(item)">查看</button>
+                    <button :disabled="loading" @click="regenerate(item)">重新生成</button>
                   </td>
                 </tr>
-                <tr v-if="!history.length"><td colspan="4" class="empty-table">暂无历史记录</td></tr>
+                <tr v-if="!history.length"><td colspan="5" class="empty-table">暂无历史记录</td></tr>
               </tbody>
             </table>
           </div>
         </section>
       </div>
     </div>
+
+    <el-dialog
+      v-model="historyDialogVisible"
+      title="全部生成记录"
+      width="min(880px, 94vw)"
+      append-to-body
+      @closed="afterDialogClosed"
+    >
+      <div class="history-filter">
+        <el-radio-group v-model="historyFilter" size="small">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="draft">待提交审核</el-radio-button>
+          <el-radio-button value="pending_review">待审核</el-radio-button>
+          <el-radio-button value="reviewing">审核中</el-radio-button>
+          <el-radio-button value="approved">已通过</el-radio-button>
+          <el-radio-button value="rejected">已驳回</el-radio-button>
+        </el-radio-group>
+      </div>
+      <el-alert v-if="historyError" title="刷新失败，当前显示上次记录" type="warning" :closable="false" />
+      <div class="history-dialog-scroll" v-loading="loading">
+        <table class="materials-table history-table">
+          <thead>
+            <tr><th>生成时间</th><th>产品参数</th><th>定位建议</th><th>状态</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in filteredHistory" :key="item.id">
+              <td><strong>#{{ item.id }}</strong> {{ item.createdAt }}</td>
+              <td :title="item.product">{{ item.product }}</td>
+              <td :title="item.position">{{ item.position }}</td>
+              <td>{{ statusLabel(item.status) }}</td>
+              <td class="history-actions">
+                <button :disabled="loading" @click="viewHistory(item)">查看</button>
+              </td>
+            </tr>
+            <tr v-if="!filteredHistory.length"><td colspan="5" class="empty-table">暂无记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </el-dialog>
+    <el-dialog
+      v-model="detailVisible"
+      :title="`商品资料详情 #${selectedRecord?.id ?? ''}`"
+      width="min(800px, 94vw)"
+      top="6vh"
+      append-to-body
+      destroy-on-close
+      @closed="afterDialogClosed"
+    >
+      <div class="detail-scroll" tabindex="0">
+        <MaterialHistoryDetail v-if="detail" :material="detail" />
+        <el-result v-else-if="detailError" icon="warning" :title="detailError">
+          <template #extra><el-button @click="loadDetail">重试</el-button></template>
+        </el-result>
+        <el-skeleton v-else animated :rows="6" aria-label="正在加载商品资料" />
+      </div>
+      <template #footer>
+        <div class="detail-footer">
+          <span v-if="detail" class="generated-label">{{ statusLabel(detail.status) }}</span>
+          <el-button @click="detailVisible = false">{{ historyDialogVisible ? '返回列表' : '关闭' }}</el-button>
+          <el-button v-if="detail" type="primary" @click="openInResult">载入结果区</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -488,6 +806,27 @@ onMounted(loadHistory)
   margin-top: 8px;
 }
 
+.attached-strategies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid #d7e5fa;
+  border-radius: 8px;
+  background: #f7faff;
+}
+
+.attached-strategies-heading {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  color: #365d91;
+  font-size: 13px;
+}
+
 .market-radio-group {
   display: flex;
   width: 100%;
@@ -544,6 +883,102 @@ onMounted(loadHistory)
   white-space: nowrap;
 }
 
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.basis-section {
+  margin-top: 12px;
+  border: 1px solid #e3eaf5;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.basis-heading {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 13px;
+  border: 0;
+  background: #f3f7fd;
+  cursor: pointer;
+}
+
+.basis-heading h3 {
+  margin: 0;
+  color: #243b63;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.basis-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 13px;
+}
+
+.basis-block h4 {
+  margin: 0 0 6px;
+  color: #405578;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.basis-block p {
+  margin: 0 0 3px;
+  color: #344563;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.basis-muted {
+  color: #8090aa;
+}
+
+.basis-markdown {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid #edf0f6;
+  border-radius: 8px;
+  background: #fafcff;
+  color: #455875;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.history-filter {
+  margin-bottom: 12px;
+}
+
+.history-dialog-scroll {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.detail-scroll {
+  max-height: min(68vh, calc(88dvh - 130px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 8px;
+}
+
+.detail-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.detail-footer .generated-label { margin-right: auto; }
+.result-card { scroll-margin-top: 12px; }
+
+.result-source { overflow-wrap: anywhere; color: #516581; font-size: 14px; }
 .position-summary {
   overflow: hidden;
   border: 1px solid #d6e2f1;
@@ -663,7 +1098,10 @@ onMounted(loadHistory)
   gap: 9px;
 }
 
+.preview-copy-text.is-expanded { max-height: none; }
 .preview-copy-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 38px;
   flex: 1;
   padding: 8px 11px;
@@ -692,26 +1130,6 @@ onMounted(loadHistory)
 
 .copy-button .el-icon {
   margin-right: 4px;
-}
-
-.selling-points {
-  display: grid;
-  gap: 6px;
-  margin: 10px 0 0 6px;
-}
-
-.selling-points p {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: #344563;
-  font-size: 14px;
-}
-
-.selling-points .el-icon {
-  color: #448be8;
-  font-size: 17px;
 }
 
 .expand-button {
@@ -824,6 +1242,15 @@ onMounted(loadHistory)
   border-radius: 0 6px 6px 0;
 }
 
+.materials-table th:last-child,
+.materials-table .history-actions {
+  position: sticky;
+  right: 0;
+  box-shadow: -4px 0 6px -5px #829bc0;
+}
+
+.materials-table td:first-child strong { color: #285ea3; }
+
 .materials-table td {
   max-width: 220px;
   height: 34px;
@@ -838,11 +1265,13 @@ onMounted(loadHistory)
 }
 
 .history-actions {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  height: 34px;
+  width: 1%;
+  background: #fff;
 }
+
+.history-actions button { min-height: 32px; }
+.history-actions button + button { margin-left: 11px; }
+.history-actions button:disabled { opacity: 0.55; cursor: wait; }
 
 .empty-table {
   height: 60px !important;

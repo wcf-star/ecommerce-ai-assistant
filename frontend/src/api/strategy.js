@@ -46,6 +46,9 @@ function readAttachments() {
 
 function writeAttachments(attachments) {
   localStorage.setItem(attachmentStorageKey, JSON.stringify(attachments))
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('strategy-attachments-changed'))
+  }
 }
 
 export async function fetchMarketStrategyReport(category) {

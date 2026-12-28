@@ -1,59 +1,78 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  Aim,
-  ArrowRight,
   CircleCheckFilled,
   Clock,
-  Close,
   Document,
   EditPen,
-  Files,
+  FullScreen,
   Picture,
   Refresh,
   Search,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { fetchReviewAuditEvents, fetchReviewItems, updateReviewItem } from '../api/review'
+import { fetchDetails, fetchReviewItems, act } from '../api/review'
 
 const reviewTabs = [
-  { id: 'pending', label: '待审核' },
+  { id: 'pending_review', label: '待审核' },
+  { id: 'reviewing', label: '审核中' },
   { id: 'approved', label: '已通过' },
   { id: 'rejected', label: '已驳回' },
+  { id: 'draft', label: '草稿箱' },
   { id: 'all', label: '全部' },
 ]
-const categories = ['全部分类', '家用电器', '数码配件', '箱包']
-const statusOptions = [
-  { label: '全部状态', value: 'all' },
-  { label: '待审核', value: 'pending' },
-  { label: '已通过', value: 'approved' },
-  { label: '已驳回', value: 'rejected' },
-]
+const categories = computed(() => ['全部分类', ...new Set(items.value.map((item) => item.category))])
+const actor = ref(localStorage.getItem('workflow-actor') || '')
+const details = ref(null)
+const fields = {
+  title: '商品标题',
+  position: '核心定位',
+  concept: '定位说明',
+  audience: '目标人群',
+  priceRange: '建议价格',
+  highlights: '核心卖点',
+  sellingPoints: '卖点文案',
+  detail: '详情页提纲',
+  instructions: '使用说明',
+  parameters: '商品参数',
+  faq: '常见问题',
+}
 
-const activeTab = ref('pending')
+function display(value) {
+  if (!Array.isArray(value)) return value || '未提供'
+  return value
+    .map((x) => (typeof x === 'string' ? x : x.label ? `${x.label}：${x.value}` : `${x.question}　${x.answer}`))
+    .join('\n')
+}
+
+const activeTab = ref('pending_review')
 const categoryFilter = ref('全部分类')
-const statusFilter = ref('all')
 const dateRange = ref([])
 const keyword = ref('')
 const items = ref([])
-const auditEvents = ref([])
+const auditEvents = computed(() => details.value?.events || [])
 const selectedRow = ref(null)
-const selectedIds = ref([])
 const currentPage = ref(1)
 const pageSize = ref(10)
 const loading = ref(false)
+const drawerOpen = ref(false)
+const drawerFullscreen = ref(false)
+const drawerTab = ref('product')
+const reviewComment = ref('')
 const rejectDialog = ref(false)
 const rejectReason = ref('')
 const editingItem = ref(null)
 const editDialog = ref(false)
 const fullContentDialog = ref(false)
 
-const tabCounts = computed(() => ({
-  pending: items.value.filter((item) => item.status === 'pending').length,
-  approved: items.value.filter((item) => item.status === 'approved').length,
-  rejected: items.value.filter((item) => item.status === 'rejected').length,
-}))
+const tabCounts = computed(() => {
+  const counts = { pending_review: 0, reviewing: 0, approved: 0, rejected: 0, draft: 0 }
+  for (const item of items.value) {
+    if (counts[item.status] !== undefined) counts[item.status] += 1
+  }
+  return counts
+})
 
 const filteredItems = computed(() => {
   const query = keyword.value.trim().toLowerCase()
@@ -61,12 +80,11 @@ const filteredItems = computed(() => {
   const dateEnd = dateRange.value?.[1] ? new Date(dateRange.value[1]).setHours(23, 59, 59, 999) : null
   return items.value.filter((item) => {
     const matchesTab = activeTab.value === 'all' || item.status === activeTab.value
-    const matchesStatus = statusFilter.value === 'all' || item.status === statusFilter.value
     const matchesCategory = categoryFilter.value === '全部分类' || item.category === categoryFilter.value
     const matchesKeyword = !query || `${item.name} ${item.summary}`.toLowerCase().includes(query)
-    const created = new Date(item.createdAt.replace(' ', 'T')).getTime()
+    const created = new Date(String(item.createdAt).replace(' ', 'T')).getTime()
     const matchesDate = (!dateStart || created >= dateStart) && (!dateEnd || created <= dateEnd)
-    return matchesTab && matchesStatus && matchesCategory && matchesKeyword && matchesDate
+    return matchesTab && matchesCategory && matchesKeyword && matchesDate
   })
 })
 
@@ -75,13 +93,18 @@ const visibleItems = computed(() => {
   return filteredItems.value.slice(start, start + pageSize.value)
 })
 
-async function loadData() {
+const productData = computed(() => selectedRow.value?.data || {})
+const drawerSize = computed(() => (drawerFullscreen.value ? '92%' : '480px'))
+
+async function loadData(keepSelectionId = null) {
   loading.value = true
   try {
-    const [reviewData, events] = await Promise.all([fetchReviewItems(), fetchReviewAuditEvents()])
-    items.value = reviewData
-    auditEvents.value = events
-    selectedRow.value = reviewData.find((item) => item.id === 'RV-20251222-1350') ?? reviewData[0] ?? null
+    items.value = await fetchReviewItems()
+    const keepId = keepSelectionId ?? selectedRow.value?.id
+    if (keepId != null) {
+      selectedRow.value = items.value.find((item) => item.id === keepId) ?? null
+      if (!selectedRow.value) closeDrawer()
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '审核数据加载失败')
   } finally {
@@ -91,7 +114,6 @@ async function loadData() {
 
 function chooseTab(tab) {
   activeTab.value = tab
-  statusFilter.value = 'all'
   currentPage.value = 1
 }
 
@@ -99,64 +121,137 @@ function search() {
   currentPage.value = 1
 }
 
-function toggleSelectPage(checked) {
-  const visibleIds = visibleItems.value.map((item) => item.id)
-  selectedIds.value = checked
-    ? [...new Set([...selectedIds.value, ...visibleIds])]
-    : selectedIds.value.filter((id) => !visibleIds.includes(id))
+function resetFilters() {
+  keyword.value = ''
+  categoryFilter.value = '全部分类'
+  dateRange.value = []
+  currentPage.value = 1
 }
 
-async function changeStatus(item, nextStatus, reason = '') {
+function closeDrawer() {
+  drawerOpen.value = false
+  drawerFullscreen.value = false
+  drawerTab.value = 'product'
+  reviewComment.value = ''
+}
+
+function openDrawer(item) {
+  selectedRow.value = item
+  drawerTab.value = 'product'
+  reviewComment.value = item.reason || ''
+  drawerOpen.value = true
+}
+
+async function loadDetails(row) {
+  details.value = null
+  if (!row) return
   try {
-    const updated = await updateReviewItem(item.id, nextStatus)
-    item.status = updated.status
-    if (selectedRow.value?.id === item.id) selectedRow.value = item
-    rejectDialog.value = false
-    rejectReason.value = ''
-    const message = nextStatus === 'approved' ? '已通过审核' : `已驳回审核${reason ? `：${reason}` : ''}`
-    ElMessage.success(message)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '审核操作失败')
+    const result = await fetchDetails(row.id)
+    if (selectedRow.value?.id !== row.id) return
+    if (result.revision !== row.revision) {
+      ElMessage.warning('任务已更新，请刷新')
+      return
+    }
+    details.value = result
+  } catch {
+    ElMessage.error('审核依据加载失败，请刷新')
   }
 }
 
-function openReject(item) {
-  selectedRow.value = item
-  rejectReason.value = ''
+watch([selectedRow, drawerOpen], ([row, open]) => {
+  if (open && row) loadDetails(row)
+})
+
+async function changeStatus(item, action, content, reason, { keepDrawer = true } = {}) {
+  if (!actor.value.trim()) return ElMessage.warning('请先填写操作人')
+  if (loading.value) return
+  loading.value = true
+  localStorage.setItem('workflow-actor', actor.value.trim())
+  try {
+    const result = await act(item, {
+      action,
+      actor: actor.value.trim(),
+      content,
+      reason,
+    })
+    rejectDialog.value = false
+    editDialog.value = false
+    await loadData(item.id)
+    chooseTab(result.status)
+    const updated = items.value.find((row) => row.id === item.id) ?? null
+    selectedRow.value = updated
+    if (keepDrawer && updated) {
+      drawerOpen.value = true
+      currentPage.value = Math.max(
+        1,
+        Math.ceil((filteredItems.value.findIndex((row) => row.id === item.id) + 1) / pageSize.value),
+      )
+    } else {
+      closeDrawer()
+    }
+    ElMessage.success(action === 'approve' ? '已通过并同步至知识库' : '操作已保存')
+  } catch (error) {
+    const message = error.response?.data?.detail
+    ElMessage.error(typeof message === 'string' ? message : '操作失败，请检查必填内容和长度')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function startReview(item) {
+  if (!actor.value.trim()) {
+    openDrawer(item)
+    ElMessage.warning('请先填写操作人，再确认开始审核')
+    return
+  }
+  await changeStatus(item, 'start')
+}
+
+function continueReview(item) {
+  openDrawer(item)
+}
+
+function openReject() {
+  if (!selectedRow.value) return
+  rejectReason.value = reviewComment.value.trim()
   rejectDialog.value = true
 }
 
-async function submitReject() {
-  if (!rejectReason.value.trim()) {
-    ElMessage.warning('请填写驳回原因')
-    return
-  }
-  await changeStatus(selectedRow.value, 'rejected', rejectReason.value.trim())
+function submitReject() {
+  if (!rejectReason.value.trim()) return ElMessage.warning('请填写驳回原因')
+  reviewComment.value = rejectReason.value.trim()
+  changeStatus(selectedRow.value, 'reject', undefined, rejectReason.value.trim())
 }
 
-function openEdit(item) {
-  editingItem.value = { ...item }
+function approveReview() {
+  if (!selectedRow.value) return
+  changeStatus(selectedRow.value, 'approve')
+}
+
+function openEdit(item = selectedRow.value) {
+  if (!item) return
+  editingItem.value = JSON.parse(JSON.stringify(item))
   editDialog.value = true
 }
 
 function saveEdit() {
-  if (!editingItem.value?.name.trim() || !editingItem.value?.summary.trim()) {
-    ElMessage.warning('商品标题和摘要不能为空')
-    return
-  }
-  const target = items.value.find((item) => item.id === editingItem.value.id)
-  if (target) Object.assign(target, editingItem.value)
-  selectedRow.value = target ?? selectedRow.value
-  editDialog.value = false
-  ElMessage.success('审核内容已更新')
+  const item = editingItem.value
+  changeStatus(item, item.status === 'approved' ? 'revise' : 'edit', item.data)
 }
 
 function statusLabel(status) {
-  return { pending: '待审核', approved: '已通过', rejected: '已驳回' }[status] ?? status
+  return reviewTabs.find((tab) => tab.id === status)?.label || status
 }
 
-function formatTotal(value) {
-  return `${value} 条，已选 ${selectedIds.value.length} 条`
+function formatSubmitTime(value) {
+  if (!value) return '-'
+  const text = String(value)
+  return text.length >= 16 ? text.slice(5, 16) : text
+}
+
+function productMeta(item) {
+  const category = item.category || '未分类'
+  return `${category} | 版本: V${item.version ?? 1}`
 }
 
 onMounted(loadData)
@@ -167,11 +262,11 @@ onMounted(loadData)
     <header class="review-heading">
       <div>
         <h1>审核中心</h1>
-        <p>审核生成的商品资料，确保内容质量后同步至知识库</p>
+        <p>审核 AI 生成的商品资料，确认后同步至知识库</p>
       </div>
       <div class="review-heading-actions">
-        <span><el-icon><Clock /></el-icon>待处理 {{ tabCounts.pending }} 条</span>
-        <el-button :loading="loading" @click="loadData"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <span><el-icon><Clock /></el-icon>待处理 {{ tabCounts.pending_review }} 项</span>
+        <el-button :loading="loading" @click="loadData()"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </header>
 
@@ -183,179 +278,296 @@ onMounted(loadData)
           :class="{ active: activeTab === tab.id }"
           @click="chooseTab(tab.id)"
         >
-          {{ tab.label }}<span v-if="tab.id === 'pending'">（{{ tabCounts.pending }}）</span>
+          {{ tab.label }}
+          <span v-if="tab.id !== 'all' && tabCounts[tab.id]"> {{ tabCounts[tab.id] }}</span>
         </button>
       </nav>
 
       <div class="review-filters">
-        <label class="filter-label">创建时间</label>
+        <el-input
+          v-model="keyword"
+          class="keyword-filter"
+          clearable
+          placeholder="搜索商品名称"
+          @keyup.enter="search"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="categoryFilter" class="category-filter" @change="search">
+          <el-option v-for="category in categories" :key="category" :label="category" :value="category" />
+        </el-select>
         <el-date-picker
           v-model="dateRange"
           type="daterange"
           range-separator="至"
-          start-placeholder="开始日期"
+          start-placeholder="提交时间"
           end-placeholder="结束日期"
           value-format="YYYY-MM-DD"
           class="date-filter"
           @change="search"
         />
-        <label class="filter-label">商品分类</label>
-        <el-select v-model="categoryFilter" class="category-filter" @change="search">
-          <el-option v-for="category in categories" :key="category" :label="category" :value="category" />
-        </el-select>
-        <label class="filter-label">审核状态</label>
-        <el-select v-model="statusFilter" class="status-filter" @change="search">
-          <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
-        </el-select>
-        <el-input
-          v-model="keyword"
-          class="keyword-filter"
-          clearable
-          placeholder="请输入商品名称或关键词"
-          @keyup.enter="search"
-        >
-          <template #suffix><el-icon><Search /></el-icon></template>
-        </el-input>
         <el-button type="primary" class="search-button" @click="search">查询</el-button>
-        <el-button class="refresh-button" aria-label="刷新列表" @click="loadData"><el-icon><Refresh /></el-icon></el-button>
+        <el-button class="reset-button" @click="resetFilters">重置</el-button>
       </div>
 
-      <div class="review-body">
-        <div class="review-main-column">
-          <div class="review-table-wrap">
-            <div class="review-table-scroll">
-              <table class="review-table">
-                <thead>
-                  <tr>
-                    <th class="check-col">
-                      <el-checkbox
-                        aria-label="选择全部当前页"
-                        :model-value="visibleItems.length > 0 && visibleItems.every((item) => selectedIds.includes(item.id))"
-                        :indeterminate="visibleItems.some((item) => selectedIds.includes(item.id)) && !visibleItems.every((item) => selectedIds.includes(item.id))"
-                        @change="toggleSelectPage"
-                      />
-                    </th>
-                    <th class="review-product-col">商品信息</th>
-                    <th class="category-col">分类</th>
-                    <th class="date-col">生成时间</th>
-                    <th class="status-col">审核状态</th>
-                    <th class="review-actions-col">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="item in visibleItems"
-                    :key="item.id"
-                    :class="{ selected: selectedRow?.id === item.id }"
-                    @click="selectedRow = item"
+      <div class="review-table-wrap">
+        <div class="review-table-scroll">
+          <table class="review-table">
+            <thead>
+              <tr>
+                <th class="review-product-col">商品信息</th>
+                <th class="date-col">提交时间</th>
+                <th class="status-col">审核状态</th>
+                <th class="review-actions-col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="item in visibleItems"
+                :key="item.id"
+                :class="{ selected: drawerOpen && selectedRow?.id === item.id }"
+              >
+                <td>
+                  <div class="review-product">
+                    <div class="review-product-image"><el-icon><Picture /></el-icon></div>
+                    <div class="review-product-copy">
+                      <strong>{{ item.name }}</strong>
+                      <span>{{ productMeta(item) }}</span>
+                    </div>
+                  </div>
+                </td>
+                <td class="date-cell date-col">{{ formatSubmitTime(item.createdAt) }}</td>
+                <td class="status-col">
+                  <span class="review-status" :class="`status-${item.status}`">
+                    <el-icon v-if="item.status === 'pending_review' || item.status === 'reviewing'"><Clock /></el-icon>
+                    <el-icon v-else-if="item.status === 'approved'"><CircleCheckFilled /></el-icon>
+                    <el-icon v-else><WarningFilled /></el-icon>
+                    {{ statusLabel(item.status) }}
+                  </span>
+                </td>
+                <td class="row-actions">
+                  <button
+                    v-if="item.status === 'pending_review'"
+                    class="text-action"
+                    @click="startReview(item)"
                   >
-                    <td class="check-col" @click.stop>
-                      <el-checkbox :model-value="selectedIds.includes(item.id)" @change="(checked) => {
-                        selectedIds = checked ? [...selectedIds, item.id] : selectedIds.filter((id) => id !== item.id)
-                      }" />
-                    </td>
-                    <td>
-                      <div class="review-product">
-                        <div class="review-product-image"><el-icon><Picture /></el-icon></div>
-                        <div class="review-product-copy">
-                          <strong>{{ item.name }}</strong>
-                          <span>{{ item.summary }}</span>
-                        </div>
-                      </div>
-                    </td>
-                    <td class="category-cell">{{ item.category }}</td>
-                    <td class="date-cell date-col">{{ item.createdAt }}</td>
-                    <td class="status-col">
-                      <span class="review-status" :class="`status-${item.status}`">
-                        <el-icon v-if="item.status === 'pending'"><Clock /></el-icon>
-                        <el-icon v-else-if="item.status === 'approved'"><CircleCheckFilled /></el-icon>
-                        <el-icon v-else><WarningFilled /></el-icon>
-                        {{ statusLabel(item.status) }}
-                      </span>
-                    </td>
-                    <td class="row-actions" @click.stop>
-                      <button class="text-action" @click="selectedRow = item">查看</button>
-                      <button class="text-action" @click="openEdit(item)">编辑</button>
-                      <template v-if="item.status === 'pending'">
-                        <el-button size="small" type="primary" @click="changeStatus(item, 'approved')">通过</el-button>
-                        <el-button size="small" plain @click="openReject(item)">驳回</el-button>
-                      </template>
-                    </td>
-                  </tr>
-                  <tr v-if="!visibleItems.length">
-                    <td colspan="6" class="empty-row">没有符合条件的审核记录</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="review-pagination">
-              <span>{{ formatTotal(filteredItems.length) }}</span>
-              <el-pagination
-                v-model:current-page="currentPage"
-                v-model:page-size="pageSize"
-                :page-sizes="[10, 20, 50]"
-                :total="filteredItems.length"
-                layout="prev, pager, next, sizes"
-                size="small"
-              />
-            </div>
-          </div>
-
-          <div class="review-lower">
-            <section class="review-lower-card basis-card">
-              <h2><el-icon><Files /></el-icon>审核依据</h2>
-              <button @click="ElMessage.info('竞品分析报告详情')">
-                <span class="basis-icon basis-blue"><el-icon><Document /></el-icon></span>
-                <span>竞品分析报告</span><strong>查看详情 <el-icon><ArrowRight /></el-icon></strong>
-              </button>
-              <button @click="ElMessage.info('商品定位建议详情')">
-                <span class="basis-icon basis-green"><el-icon><Aim /></el-icon></span>
-                <span>商品定位建议</span><strong>查看详情 <el-icon><ArrowRight /></el-icon></strong>
-              </button>
-              <button @click="ElMessage.info('关联知识库内容')">
-                <span class="basis-icon basis-purple"><el-icon><Document /></el-icon></span>
-                <span>相关知识库内容</span><strong>查看详情 <el-icon><ArrowRight /></el-icon></strong>
-              </button>
-            </section>
-            <section class="review-lower-card timeline-card">
-              <h2><el-icon><Clock /></el-icon>操作记录</h2>
-              <el-timeline>
-                <el-timeline-item v-for="event in auditEvents" :key="event.time" :timestamp="event.time" type="primary">
-                  {{ event.content }}
-                </el-timeline-item>
-              </el-timeline>
-            </section>
-          </div>
+                    开始审核
+                  </button>
+                  <button
+                    v-else-if="item.status === 'reviewing'"
+                    class="text-action"
+                    @click="continueReview(item)"
+                  >
+                    继续审核
+                  </button>
+                  <button
+                    v-else-if="['draft', 'rejected'].includes(item.status)"
+                    class="text-action"
+                    @click="continueReview(item)"
+                  >
+                    重新提交
+                  </button>
+                  <button
+                    v-else-if="item.status === 'approved'"
+                    class="text-action"
+                    @click="continueReview(item)"
+                  >
+                    创建新版本
+                  </button>
+                  <button v-else class="text-action" @click="continueReview(item)">查看详情</button>
+                </td>
+              </tr>
+              <tr v-if="!visibleItems.length">
+                <td colspan="4" class="empty-row">没有符合条件的审核记录</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-
-        <aside v-if="selectedRow" class="review-detail">
-          <div class="detail-heading">
-            <h2>内容详情</h2>
-            <button aria-label="关闭详情" @click="selectedRow = null"><el-icon><Close /></el-icon></button>
-          </div>
-          <div class="detail-product-image"><el-icon><Picture /></el-icon></div>
-          <h3>{{ selectedRow.name }}</h3>
-          <span class="review-status" :class="`status-${selectedRow.status}`">{{ statusLabel(selectedRow.status) }}</span>
-          <section class="detail-section">
-            <h4>基本信息</h4>
-            <p><span>商品分类：</span>{{ selectedRow.category }}</p>
-            <p><span>生成时间：</span>{{ selectedRow.createdAt }}</p>
-            <p><span>来源：</span>{{ selectedRow.source }}</p>
-          </section>
-          <section class="detail-section">
-            <h4>内容预览</h4>
-            <p class="detail-preview">{{ selectedRow.content }}</p>
-          </section>
-          <el-button class="full-content-button" @click="fullContentDialog = true">
-            <el-icon><Document /></el-icon>查看完整内容
-          </el-button>
-        </aside>
+        <div class="review-pagination">
+          <span>共 {{ filteredItems.length }} 条</span>
+          <el-pagination
+            v-model:current-page="currentPage"
+            v-model:page-size="pageSize"
+            :page-sizes="[10, 20, 50]"
+            :total="filteredItems.length"
+            layout="prev, pager, next, sizes"
+            size="small"
+          />
+        </div>
       </div>
     </section>
 
+    <el-drawer
+      v-model="drawerOpen"
+      :size="drawerSize"
+      :with-header="false"
+      class="review-drawer"
+      destroy-on-close
+      @closed="closeDrawer"
+    >
+      <div v-if="selectedRow" class="drawer-panel">
+        <header class="drawer-header">
+          <h2>商品审核详情</h2>
+          <button type="button" aria-label="全屏切换" @click="drawerFullscreen = !drawerFullscreen">
+            <el-icon><FullScreen /></el-icon>
+          </button>
+        </header>
+
+        <div class="drawer-summary">
+          <div class="drawer-summary-image"><el-icon><Picture /></el-icon></div>
+          <div class="drawer-summary-copy">
+            <h3>{{ selectedRow.name }}</h3>
+            <div class="drawer-summary-meta">
+              <span class="review-status" :class="`status-${selectedRow.status}`">{{ statusLabel(selectedRow.status) }}</span>
+              <span class="version-chip">V{{ selectedRow.version }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-actor">
+          <label>操作人</label>
+          <el-input v-model="actor" maxlength="64" placeholder="请输入操作人姓名" />
+        </div>
+
+        <el-tabs v-model="drawerTab" class="drawer-tabs">
+          <el-tab-pane label="商品资料" name="product">
+            <section class="drawer-section">
+              <h4>商品标题</h4>
+              <p class="drawer-title-line">
+                {{ productData.title || selectedRow.name }}
+                <span
+                  v-for="tag in productData.highlights?.slice(0, 3) || []"
+                  :key="tag"
+                  class="title-tag"
+                >{{ tag }}</span>
+              </p>
+            </section>
+
+            <section class="drawer-section">
+              <h4>核心卖点</h4>
+              <div class="tag-list">
+                <span
+                  v-for="tag in productData.highlights || []"
+                  :key="tag"
+                  class="sell-tag"
+                >{{ tag }}</span>
+                <span v-if="!(productData.highlights || []).length" class="empty-hint">暂无卖点</span>
+              </div>
+            </section>
+
+            <section class="drawer-section">
+              <h4>商品属性</h4>
+              <div class="attr-grid">
+                <div
+                  v-for="(param, index) in productData.parameters || []"
+                  :key="`${param.label}-${index}`"
+                  class="attr-item"
+                >
+                  <span>{{ param.label }}</span>
+                  <strong>{{ param.value }}</strong>
+                </div>
+                <p v-if="!(productData.parameters || []).length" class="empty-hint">暂无参数</p>
+              </div>
+            </section>
+
+            <section class="drawer-section">
+              <h4>审核意见</h4>
+              <el-input
+                v-model="reviewComment"
+                type="textarea"
+                :rows="4"
+                maxlength="300"
+                show-word-limit
+                placeholder="请输入审核意见..."
+              />
+            </section>
+          </el-tab-pane>
+
+          <el-tab-pane label="审核依据" name="basis">
+            <div v-if="details" class="evidence">
+              <details
+                v-for="(value, key) in {
+                  原始参数: details.basis?.originalParams,
+                  市场策略: details.basis?.marketStrategy,
+                  竞品分析: details.basis?.analysisReport || details.basis?.competitorAnalysis,
+                  竞品附件: details.basis?.files,
+                  原始生成内容: details.basis?.generatedContent,
+                }"
+                :key="key"
+                open
+              >
+                <summary>{{ key }}</summary>
+                <pre>{{ value || '未记录' }}</pre>
+              </details>
+              <p>
+                策略 ID {{ details.basis?.marketStrategyId || '未记录' }} · 分析 ID
+                {{ details.basis?.analysisId || '未记录' }}
+              </p>
+              <h4>历史版本</h4>
+              <p v-if="selectedRow.approvedVersion">最近通过的版本 · V{{ selectedRow.approvedVersion }}</p>
+              <details v-for="v in details.versions" :key="v.version">
+                <summary>V{{ v.version }} · {{ v.actor }} · {{ v.time }}</summary>
+                <pre>{{ v.data }}</pre>
+              </details>
+            </div>
+            <p v-else class="empty-hint">正在加载审核依据...</p>
+            <el-button class="full-content-button" @click="fullContentDialog = true">
+              <el-icon><Document /></el-icon>查看完整内容
+            </el-button>
+          </el-tab-pane>
+
+          <el-tab-pane label="操作记录" name="events">
+            <el-timeline v-if="auditEvents.length">
+              <el-timeline-item
+                v-for="event in auditEvents"
+                :key="event.id"
+                :timestamp="event.time"
+                type="primary"
+              >
+                {{ event.content }}
+              </el-timeline-item>
+            </el-timeline>
+            <p v-else class="empty-hint">暂无操作记录</p>
+          </el-tab-pane>
+        </el-tabs>
+
+        <footer class="drawer-footer">
+          <el-button @click="openEdit()">
+            <el-icon><EditPen /></el-icon>编辑内容
+          </el-button>
+          <div class="drawer-footer-actions">
+            <template v-if="selectedRow.status === 'pending_review'">
+              <el-button type="primary" :loading="loading" @click="changeStatus(selectedRow, 'start')">
+                确认开始审核
+              </el-button>
+            </template>
+            <template v-else-if="selectedRow.status === 'reviewing'">
+              <el-button class="reject-button" plain :loading="loading" @click="openReject">驳回</el-button>
+              <el-button type="primary" :loading="loading" @click="approveReview">审核通过</el-button>
+            </template>
+            <template v-else-if="['draft', 'rejected'].includes(selectedRow.status)">
+              <el-button type="primary" :loading="loading" @click="changeStatus(selectedRow, 'submit')">
+                重新提交
+              </el-button>
+            </template>
+            <template v-else-if="selectedRow.status === 'approved'">
+              <el-button type="primary" @click="openEdit()">创建新版本</el-button>
+            </template>
+          </div>
+        </footer>
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="rejectDialog" title="驳回审核" width="460px">
       <p class="dialog-description">请说明驳回原因，便于后续修改商品资料。</p>
-      <el-input v-model="rejectReason" type="textarea" :rows="4" maxlength="300" show-word-limit placeholder="请输入驳回原因" />
+      <el-input
+        v-model="rejectReason"
+        type="textarea"
+        :rows="4"
+        maxlength="300"
+        show-word-limit
+        placeholder="请输入驳回原因"
+      />
       <template #footer>
         <el-button @click="rejectDialog = false">取消</el-button>
         <el-button type="primary" @click="submitReject">确认驳回</el-button>
@@ -364,9 +576,33 @@ onMounted(loadData)
 
     <el-dialog v-model="editDialog" title="编辑商品资料" width="560px">
       <el-form v-if="editingItem" label-position="top">
-        <el-form-item label="商品标题"><el-input v-model="editingItem.name" maxlength="80" /></el-form-item>
-        <el-form-item label="内容摘要"><el-input v-model="editingItem.summary" type="textarea" :rows="3" maxlength="300" /></el-form-item>
-        <el-form-item label="完整内容"><el-input v-model="editingItem.content" type="textarea" :rows="6" /></el-form-item>
+        <el-form-item v-for="(label, key) in fields" :key="key" :label="label">
+          <template v-if="Array.isArray(editingItem.data[key])">
+            <div
+              v-for="(v, i) in editingItem.data[key]"
+              :key="i"
+              style="display: flex; width: 100%; gap: 6px; margin-bottom: 6px"
+            >
+              <el-input v-if="typeof v === 'string'" v-model="editingItem.data[key][i]" type="textarea" autosize />
+              <template v-else>
+                <el-input v-for="(_, field) in v" :key="field" v-model="v[field]" type="textarea" autosize />
+              </template>
+              <el-button :disabled="editingItem.data[key].length === 1" @click="editingItem.data[key].splice(i, 1)">
+                删除
+              </el-button>
+            </div>
+            <el-button
+              @click="
+                editingItem.data[key].push(
+                  key === 'faq' ? { question: '', answer: '' } : key === 'parameters' ? { label: '', value: '' } : '',
+                )
+              "
+            >
+              添加一行
+            </el-button>
+          </template>
+          <el-input v-else v-model="editingItem.data[key]" type="textarea" autosize />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editDialog = false">取消</el-button>
@@ -376,13 +612,56 @@ onMounted(loadData)
 
     <el-dialog v-model="fullContentDialog" title="商品资料完整内容" width="600px">
       <h3 class="full-content-title">{{ selectedRow?.name }}</h3>
-      <p class="full-content-body">{{ selectedRow?.content }}</p>
-      <template #footer><el-button type="primary" @click="fullContentDialog = false">关闭</el-button></template>
+      <div v-if="selectedRow" class="evidence">
+        <p>任务 #{{ selectedRow.id }} · 草稿 #{{ selectedRow.draftId }} · V{{ selectedRow.version }}</p>
+        <p v-if="selectedRow.reason">驳回原因：{{ selectedRow.reason }}</p>
+        <section v-for="(label, key) in fields" :key="key">
+          <h4>{{ label }}</h4>
+          <pre>{{ display(selectedRow.data[key]) }}</pre>
+        </section>
+        <template v-if="details">
+          <h3>生成依据</h3>
+          <details
+            v-for="(value, key) in {
+              原始参数: details.basis?.originalParams,
+              市场策略: details.basis?.marketStrategy,
+              竞品分析: details.basis?.analysisReport || details.basis?.competitorAnalysis,
+              竞品附件: details.basis?.files,
+              原始生成内容: details.basis?.generatedContent,
+            }"
+            :key="key"
+          >
+            <summary>{{ key }}</summary>
+            <pre>{{ value || '未记录' }}</pre>
+          </details>
+        </template>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="fullContentDialog = false">关闭</el-button>
+      </template>
     </el-dialog>
   </section>
 </template>
 
 <style scoped>
+.evidence {
+  max-height: 55vh;
+  overflow: auto;
+  line-height: 1.65;
+}
+
+.evidence pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.evidence summary {
+  cursor: pointer;
+  color: #2563eb;
+  padding: 6px 0;
+}
+
 .review-page {
   max-width: 1720px;
   margin: 0 auto;
@@ -482,7 +761,7 @@ onMounted(loadData)
   height: 3px;
   border-radius: 3px 3px 0 0;
   background: #3184e8;
-  content: "";
+  content: '';
 }
 
 .review-filters {
@@ -494,38 +773,28 @@ onMounted(loadData)
   padding: 11px 4px;
 }
 
-.filter-label {
-  color: #344563;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
+.date-filter {
+  width: 280px;
 }
 
-.date-filter { width: 252px; }
-.category-filter,
-.status-filter { width: 142px; }
-.keyword-filter { min-width: 190px; flex: 1; }
-.search-button { width: 78px; }
-.refresh-button { width: 42px; }
+.category-filter {
+  width: 142px;
+}
+
+.keyword-filter {
+  min-width: 220px;
+  flex: 1;
+}
+
+.search-button,
+.reset-button {
+  width: 78px;
+}
 
 .review-filters :deep(.el-input__wrapper),
 .review-filters :deep(.el-select__wrapper),
 .review-filters :deep(.el-date-editor) {
   min-height: 40px;
-}
-
-.review-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 12px;
-  align-items: stretch;
-}
-
-.review-main-column {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .review-table-wrap {
@@ -541,7 +810,7 @@ onMounted(loadData)
 
 .review-table {
   width: 100%;
-  min-width: 940px;
+  min-width: 760px;
   border-collapse: collapse;
   color: #344563;
   font-size: 14px;
@@ -562,12 +831,11 @@ onMounted(loadData)
 
 .review-table td,
 .review-table th {
-  padding: 9px 10px;
+  padding: 12px 14px;
 }
 
 .review-table tbody tr {
   border-bottom: 1px solid #edf0f5;
-  cursor: pointer;
   transition: background-color 0.15s ease;
 }
 
@@ -580,37 +848,26 @@ onMounted(loadData)
   border-bottom: 0;
 }
 
-.check-col {
-  width: 46px;
-  text-align: center;
-}
-
 .review-product-col {
-  width: 32%;
+  width: 46%;
   min-width: 280px;
 }
 
-.category-col {
-  width: 11%;
-  min-width: 100px;
-}
-
 .date-col {
-  width: 16%;
-  min-width: 145px;
+  width: 18%;
+  min-width: 120px;
 }
 
 .status-col {
-  width: 12%;
+  width: 16%;
   min-width: 110px;
 }
 
 .review-actions-col {
-  width: 245px;
-  min-width: 245px;
+  width: 140px;
+  min-width: 120px;
 }
 
-.category-cell,
 .date-cell,
 .status-col {
   white-space: nowrap;
@@ -655,17 +912,12 @@ onMounted(loadData)
 }
 
 .review-product-copy span {
-  display: -webkit-box;
-  overflow: hidden;
   color: #6c7d98;
   font-size: 13px;
   line-height: 1.45;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
 }
 
 .date-cell {
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -684,7 +936,9 @@ onMounted(loadData)
   font-size: 15px;
 }
 
-.status-pending {
+.status-pending_review,
+.status-reviewing,
+.status-draft {
   background: #fff3e5;
   color: #cf8734;
 }
@@ -700,16 +954,7 @@ onMounted(loadData)
 }
 
 .row-actions {
-  display: flex;
-  align-items: center;
-  gap: 9px;
   white-space: nowrap;
-}
-
-.row-actions :deep(.el-button) {
-  min-height: 31px;
-  padding: 5px 11px;
-  font-size: 13px;
 }
 
 .text-action {
@@ -745,204 +990,189 @@ onMounted(loadData)
   font-size: 13px;
 }
 
-.review-pagination :deep(.el-pagination) {
-  justify-content: flex-end;
-}
-
-.review-lower {
-  display: grid;
-  min-height: 210px;
-  grid-template-columns: minmax(280px, 0.78fr) minmax(0, 1.45fr);
-  gap: 13px;
-  padding: 14px;
-  border: 1px solid #e5eaf2;
-  border-radius: 10px;
-  background: #fff;
-}
-
-.review-lower-card h2 {
+.drawer-panel {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 12px;
-  color: #253c64;
-  font-size: 17px;
-  font-weight: 700;
+  height: 100%;
+  flex-direction: column;
+  min-height: 0;
 }
 
-.review-lower-card h2 .el-icon {
-  color: #347fe0;
-  font-size: 19px;
-}
-
-.basis-card {
-  padding-right: 13px;
-  border-right: 1px solid #e8edf4;
-}
-
-.basis-card > button {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 5px;
-  border: 0;
-  background: transparent;
-  color: #354765;
-  cursor: pointer;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-}
-
-.basis-card > button:hover {
-  background: #f7faff;
-}
-
-.basis-icon {
-  display: grid;
-  width: 26px;
-  height: 26px;
-  place-items: center;
-  border-radius: 50%;
-  color: #fff;
-}
-
-.basis-blue { background: #5b9de9; }
-.basis-green { background: #58b987; }
-.basis-purple { background: #9c83d9; }
-
-.basis-card > button strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: auto;
-  color: #2874cc;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.timeline-card {
-  min-width: 0;
-  padding-left: 3px;
-}
-
-.timeline-card :deep(.el-timeline) {
-  margin: 0;
-  padding-left: 8px;
-}
-
-.timeline-card :deep(.el-timeline-item) {
-  padding-bottom: 12px;
-}
-
-.timeline-card :deep(.el-timeline-item__node) {
-  width: 10px;
-  height: 10px;
-}
-
-.timeline-card :deep(.el-timeline-item__tail) {
-  left: 4px;
-}
-
-.timeline-card :deep(.el-timeline-item__content) {
-  color: #344563;
-  font-size: 14px;
-}
-
-.timeline-card :deep(.el-timeline-item__timestamp) {
-  display: inline-block;
-  margin: 0 11px 0 0;
-  color: #74839b;
-  font-size: 12px;
-}
-
-.review-detail {
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid #e4eaf2;
-  border-radius: 10px;
-  background: #fff;
-}
-
-.detail-heading {
+.drawer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.drawer-header h2 {
+  margin: 0;
+  color: #273d62;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.drawer-header button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: #f3f7fd;
+  color: #4b6285;
+  cursor: pointer;
+}
+
+.drawer-summary {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.drawer-summary-image {
+  display: grid;
+  width: 64px;
+  height: 64px;
+  place-items: center;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #dcecff, #9fc5f3);
+  color: #fff;
+}
+
+.drawer-summary-image .el-icon {
+  font-size: 30px;
+}
+
+.drawer-summary-copy {
+  min-width: 0;
+}
+
+.drawer-summary-copy h3 {
+  margin: 0 0 8px;
+  color: #273d62;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.drawer-summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-chip {
+  color: #6c7d98;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.drawer-actor {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.drawer-actor label {
+  color: #344563;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.drawer-tabs {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.drawer-tabs :deep(.el-tabs__header) {
   margin-bottom: 12px;
 }
 
-.detail-heading h2 {
-  margin: 0;
-  color: #273d62;
-  font-size: 16px;
-  font-weight: 700;
+.drawer-section {
+  margin-bottom: 18px;
 }
 
-.detail-heading button {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #687992;
-  cursor: pointer;
-  font-size: 18px;
-}
-
-.detail-product-image {
-  display: grid;
-  height: 145px;
-  place-items: center;
-  border-radius: 8px;
-  background: linear-gradient(145deg, #dcecff, #9fc5f3);
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.detail-product-image .el-icon {
-  font-size: 68px;
-  filter: drop-shadow(0 5px 7px rgba(59, 102, 156, 0.2));
-}
-
-.review-detail h3 {
-  margin: 11px 0 7px;
-  color: #273d62;
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.45;
-}
-
-.detail-section {
-  margin-top: 15px;
-}
-
-.detail-section h4 {
-  margin: 0 0 7px;
+.drawer-section h4 {
+  margin: 0 0 8px;
   color: #2b4167;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
 }
 
-.detail-section p {
-  margin: 5px 0;
+.drawer-title-line {
+  margin: 0;
   color: #405578;
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
 }
 
-.detail-section p > span {
+.title-tag,
+.sell-tag {
+  display: inline-flex;
+  margin: 0 6px 6px 0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #eef5ff;
+  color: #2c69b6;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.attr-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.attr-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f7f9fc;
   color: #74839b;
+  font-size: 13px;
 }
 
-.detail-section .detail-preview {
-  display: -webkit-box;
-  overflow: hidden;
-  color: #5d6e89;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+.attr-item strong {
+  color: #273d62;
+  font-weight: 600;
+  text-align: right;
+}
+
+.empty-hint {
+  margin: 0;
+  color: #8a98af;
+  font-size: 13px;
+}
+
+.drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e8edf5;
+}
+
+.drawer-footer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.reject-button {
+  --el-button-text-color: #d65b57;
+  --el-button-border-color: #f0b6b3;
+  --el-button-hover-text-color: #c24743;
+  --el-button-hover-border-color: #e18d89;
+  --el-button-hover-bg-color: #fff5f4;
 }
 
 .full-content-button {
@@ -964,81 +1194,27 @@ onMounted(loadData)
   color: var(--color-title);
 }
 
-.full-content-body {
-  color: #405578;
-  font-size: 15px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-}
-
-@media (max-width: 1350px) {
-  .review-body {
-    grid-template-columns: minmax(0, 1fr) 280px;
-  }
-
-  .review-filters {
-    gap: 7px;
-  }
-
-  .date-filter { width: 180px; }
-  .category-filter,
-  .status-filter { width: 118px; }
-  .filter-label { font-size: 13px; }
-  .keyword-filter { min-width: 170px; }
-  .search-button { width: 70px; }
-  .refresh-button { width: 38px; }
-
-  .review-lower {
-    grid-template-columns: 1fr;
-  }
-
-  .basis-card {
-    padding-right: 0;
-    border-right: 0;
-  }
-}
-
 @media (max-width: 900px) {
-  .review-body {
-    grid-template-columns: 1fr;
-  }
-
-  .review-detail {
-    display: grid;
-    grid-template-columns: 180px minmax(0, 1fr);
-    gap: 8px 14px;
-  }
-
-  .detail-heading {
-    grid-column: 1 / -1;
-  }
-
-  .detail-product-image {
-    grid-row: span 3;
-  }
-
-  .review-detail h3,
-  .review-detail > .review-status {
-    align-self: start;
-  }
-
   .review-filters {
     align-items: flex-end;
   }
 
   .keyword-filter {
-    flex-basis: 240px;
+    flex-basis: 100%;
+  }
+
+  .date-filter,
+  .category-filter {
+    width: 100%;
   }
 }
 
 @media (max-width: 600px) {
   .review-heading {
     align-items: flex-start;
-    min-height: 0;
     margin-right: -12px;
     margin-left: -12px;
     padding: 12px;
-    background-position: center top;
   }
 
   .review-heading h1 {
@@ -1060,56 +1236,26 @@ onMounted(loadData)
   .review-tabs {
     height: 48px;
     gap: 2px;
+    overflow-x: auto;
   }
 
   .review-tabs button {
     min-width: 0;
     flex: 1;
     padding: 0 4px;
-    font-size: 14px;
-  }
-
-  .review-filters {
-    gap: 7px;
-    padding: 10px 0;
-  }
-
-  .filter-label {
-    width: 68px;
-  }
-
-  .date-filter,
-  .category-filter,
-  .status-filter {
-    width: calc(100% - 76px);
-  }
-
-  .keyword-filter {
-    min-width: 0;
-    flex-basis: calc(100% - 90px);
-    margin-left: 76px;
-  }
-
-  .review-table {
-    min-width: 940px;
+    font-size: 13px;
   }
 
   .review-pagination {
     align-items: flex-start;
     flex-direction: column;
   }
+}
+</style>
 
-  .review-pagination :deep(.el-pagination) {
-    width: 100%;
-    justify-content: flex-start;
-  }
-
-  .review-lower {
-    padding: 11px;
-  }
-
-  .review-detail {
-    display: block;
-  }
+<style>
+.review-drawer .el-drawer__body {
+  padding: 18px 18px 14px;
+  overflow: hidden;
 }
 </style>

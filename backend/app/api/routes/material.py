@@ -1,18 +1,84 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Body, UploadFile
+from sqlalchemy import select
+
+from app.db.session import SessionLocal
+from app.models import MaterialDraft
+from app.services.material import MaterialInput, generate_material, serialize_draft, serialize_history, submit_material
 
 router = APIRouter(prefix="/materials", tags=["materials"])
 
 
 @router.post("/generate")
-async def generate_material(payload: dict):
-    product = payload.get("product", {})
-    return {
-        "title_candidates": [],
-        "core_selling_points": [],
-        "main_image_copy": [],
-        "detail_outline": [],
-        "parameter_table": product,
-        "faq_drafts": [],
-        "after_sales": {"content": "[待补充]", "sources": []},
-        "message": "资料包生成骨架已就绪",
-    }
+def create_material(payload: MaterialInput):
+    try:
+        return generate_material(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/{draft_id}/submit")
+def submit_for_review(draft_id: int, actor: str = Body(embed=True, max_length=64, pattern=r"\S")):
+    try:
+        return submit_material(draft_id, actor.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/history")
+def get_material_history():
+    with SessionLocal() as session:
+        drafts = list(session.execute(
+            select(MaterialDraft).order_by(MaterialDraft.created_at.desc(), MaterialDraft.id.desc())
+        ).scalars())
+        return [serialize_history(item) for item in drafts]
+
+
+@router.get("/{draft_id}")
+def get_material_detail(draft_id: int):
+    with SessionLocal() as session:
+        draft = session.execute(
+            select(MaterialDraft).where(MaterialDraft.id == draft_id)
+        ).scalar_one_or_none()
+        if draft is None:
+            raise HTTPException(status_code=404, detail="商品资料草稿不存在")
+        return serialize_draft(draft)
+
+
+@router.post("/parse")
+def parse_attachment(file: UploadFile):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from openpyxl import load_workbook
+
+    raw = file.file.read(2_000_001)
+    name = file.filename or ""
+    if len(raw) > 2_000_000:
+        raise HTTPException(422, "单个文件不能超过 2 MB")
+    try:
+        if name.lower().endswith(".xlsx"):
+            with ZipFile(BytesIO(raw)) as archive:
+                if sum(i.file_size for i in archive.infolist()) > 12000000:
+                    raise ValueError
+            book = load_workbook(BytesIO(raw), read_only=True, data_only=True)
+            lines = []
+            size = 0
+            for sheet in book:
+                if (sheet.max_row or 0) > 3000 or (sheet.max_column or 0) > 100:
+                    raise ValueError
+                for row in sheet.values:
+                    line = "\\t".join(str(x) if x is not None else "" for x in row)
+                    size += len(line) + 1
+                    if size > 24000:
+                        raise ValueError
+                    lines.append(line)
+            book.close()
+            text = "\\n".join(lines)
+        elif name.lower().endswith((".csv", ".txt")):
+            text = raw.decode("utf-8-sig")
+        else:
+            raise ValueError
+        if not text.strip() or len(text) > 24000:
+            raise ValueError
+    except Exception as exc:
+        raise HTTPException(422, "请提供有效的 XLSX 或 UTF-8 CSV/TXT，最多 24000 字") from exc
+    return {"name": name, "text": text}

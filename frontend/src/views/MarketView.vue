@@ -51,7 +51,7 @@ const targetPages = [
   { name: 'materials', label: '商品定位与上架资料生成' },
   { name: 'review', label: '审核中心' },
   { name: 'knowledge', label: '知识库' },
-  { name: 'chat', label: '智能客服' },
+  { name: 'chat', label: '智能问答' },
 ]
 
 const tableRows = computed(() => {

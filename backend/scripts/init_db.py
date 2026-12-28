@@ -5,11 +5,14 @@
 """
 
 import app.models  # noqa: F401  确保模型注册到 Base.metadata
-from app.db.session import Base, engine
+from app.db.session import Base, engine, SessionLocal
+from app.services.workflow import backfill
 
 
 def main() -> None:
     Base.metadata.create_all(bind=engine)
+    with SessionLocal.begin() as session:
+        backfill(session)
     tables = sorted(Base.metadata.tables.keys())
     print("已创建表：")
     for name in tables:

@@ -22,7 +22,7 @@ const menu = [
   { index: '/materials', label: '商品定位', icon: Box },
   { index: '/review', label: '审核中心', icon: CircleCheckFilled },
   { index: '/knowledge', label: '知识库', icon: Notebook },
-  { index: '/chat', label: '智能客服', icon: ChatDotRound },
+  { index: '/chat', label: '智能问答', icon: ChatDotRound },
 ]
 const activeMenu = computed(() => route.path)
 </script>

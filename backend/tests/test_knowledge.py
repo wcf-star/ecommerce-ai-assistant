@@ -1,0 +1,50 @@
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.session import Base
+from app.main import app
+
+
+class KnowledgeTests(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://", poolclass=StaticPool,
+                               connect_args={"check_same_thread": False})
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        db = patch("app.api.routes.knowledge.SessionLocal", sessionmaker(engine))
+        db.start()
+        self.addCleanup(db.stop)
+        self.client = TestClient(app, base_url="http://testserver/api/v1/knowledge/")
+        self.addCleanup(self.client.close)
+
+    def test_retrieval(self):
+        c = self.client
+        self.assertEqual(c.post("categories", json={"name": "耳机"}).status_code, 201)
+        self.assertEqual(c.get("categories").json(), ["耳机"])
+        files = [("files", ("说明.txt", ("其他内容。" * 80 + "无线蓝牙耳机续航时间约8小时").encode())),
+                 ("files", ("问答.md", "问：颜色？\n答：蓝色\n问：耳机续航？\n答：约8小时".encode()))]
+        self.assertEqual(c.post("imports", data={"category": "耳机"}, files=files).status_code, 201)
+        q = {"query": "这款无线蓝牙耳机的续航时间是多久？"}
+        hits = c.post("search", json=q).json()["items"]
+        self.assertEqual(len(hits), 2)
+        self.assertGreater(hits[0]["score"], hits[1]["score"])
+        self.assertIn("8小时", hits[0]["snippet"])
+        self.assertEqual(hits[1]["snippet"], "问：耳机续航？\n答：约8小时")
+        path = "documents/" + hits[0]["id"]
+        self.assertEqual(c.patch(path, json={**hits[0], "status": "disabled"}).status_code, 200)
+        self.assertEqual(len(c.post("search", json=q).json()["items"]), 1)
+        self.assertEqual(c.delete(path).status_code, 204)
+        self.assertEqual(len(c.get("").json()), 1)
+
+    def test_validation(self):
+        for q in ("   ", "问" * 201):
+            self.assertEqual(self.client.post("search", json={"query": q}).status_code, 422)
+        files = [("files", ("one.txt", b"valid")), ("files", ("empty.txt", b""))]
+        res = self.client.post("imports", data={"category": "商品参数"}, files=files)
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(self.client.get("").json(), [])

@@ -49,14 +49,17 @@ def load_category_data(category_name: str) -> tuple[Category | None, list[Compet
     return category, products, [c for c in reviews if c]
 
 
-def _persist_stats(category_id: int, payload: dict) -> None:
+def _persist_stats(category_id: int, payload: dict) -> int:
     with SessionLocal() as session:
+        session.execute(select(Category.id).where(Category.id == category_id).with_for_update())
         latest = session.execute(
             select(func.max(MarketStats.version)).where(MarketStats.category_id == category_id)
         ).scalar()
         version = (latest or 0) + 1
-        session.add(MarketStats(category_id=category_id, version=version, payload=payload))
+        record = MarketStats(category_id=category_id, version=version, payload=payload)
+        session.add(record)
         session.commit()
+        return record.id
 
 
 def get_product_detail(product_id: int) -> dict | None:
@@ -145,7 +148,7 @@ def build_analysis(category_name: str) -> dict:
     strategy = build_opportunity(stats, title_nlp, review_nlp, products)
 
     payload = {**stats, **title_nlp, **review_nlp, "strategy": strategy}
-    _persist_stats(category.id, payload)
+    analysis_id = _persist_stats(category.id, payload)
 
     products_out = []
     for p in products:
@@ -162,6 +165,7 @@ def build_analysis(category_name: str) -> dict:
         })
 
     return {
+        "analysisId": analysis_id,
         "total": stats["total"],
         "updatedAt": datetime.now().strftime("%m-%d %H:%M"),
         "priceRanges": stats["priceRanges"],
