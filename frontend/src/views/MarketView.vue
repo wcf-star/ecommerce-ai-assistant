@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ArrowRight,
@@ -8,7 +8,7 @@ import {
   Download,
   Document,
   FolderAdd,
-  Headset,
+  Headset, Loading, Box, EditPen, Lightning,
   Histogram,
   List,
   MagicStick,
@@ -26,13 +26,26 @@ import { attachStrategyToPage, fetchMarketStrategyReport } from '../api/strategy
 import marketStrategyArt from '../assets/market-strategy-art.png'
 import { renderStrategyMarkdown } from '../utils/marketStrategy'
 
-const categories = ['无线蓝牙耳机', '智能手表', '机械键盘', '电竞显示器']
+const categories = ['无线蓝牙耳机', '行李箱', '记号笔', '充电宝']
 const priceBuyerColors = ['#4388ec', '#57b6df', '#5cc5ae', '#9bce71', '#f2bb62', '#ef936e', '#a18be0', '#e17cb2', '#91a3ba']
 const selectedCategory = ref(categories[0])
 const activeTab = ref('analysis')
 const analysis = ref(null)
 const loading = ref(false)
-const refreshedAt = ref('')
+const loadFailed = ref(false)
+const dataState = computed(() => {
+  if (loading.value) return '正在获取数据'
+  if (loadFailed.value) return '数据获取失败'
+  if (!analysis.value) return '等待获取数据'
+  return analysis.value.total ? '数据获取成功' : '暂无竞品数据'
+})
+const axisMax = computed(() => {
+  const peak = Math.max(0, ...(analysis.value?.priceRanges || []).map(row => row.value))
+  return Math.min(100, Math.max(20, Math.ceil(peak / 20) * 20))
+})
+const ticks = computed(() => [4, 3, 2, 1, 0].map(i => axisMax.value * i / 4))
+const categoryIcons = { '无线蓝牙耳机': Headset, '充电宝': Lightning, '记号笔': EditPen }
+let requestId = 0
 const strategyDialogVisible = ref(false)
 const addStrategyDialogVisible = ref(false)
 const negativeReviewsDialogVisible = ref(false)
@@ -131,21 +144,20 @@ function handleBuyerDonutHover(event) {
 }
 
 async function loadAnalysis(isRefresh = false) {
+  const id = ++requestId
   loading.value = true
+  loadFailed.value = false
+  analysis.value = null
+  strategyReport.value = null
   try {
-    analysis.value = await fetchMarketAnalysis(selectedCategory.value)
-    if (isRefresh) {
-      refreshedAt.value = new Date().toLocaleTimeString('zh-CN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      })
-      ElMessage.success('市场数据已刷新')
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '市场数据获取失败，请稍后重试')
+    const data = await fetchMarketAnalysis(selectedCategory.value)
+    if (id !== requestId) return
+    analysis.value = data
+    if (isRefresh && data.total) ElMessage.success('市场数据已刷新')
+  } catch {
+    if (id === requestId) loadFailed.value = true
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
@@ -179,24 +191,33 @@ async function openProductReviews(product) {
 
 onMounted(() => loadAnalysis())
 
-async function openStrategyReport() {
+let reportRequest
+function stopPolling() {
+  reportRequest?.abort()
+  strategyLoading.value = false
+}
+onUnmounted(stopPolling)
+
+async function openStrategyReport(refresh = false) {
   strategyDialogVisible.value = true
   strategyError.value = ''
-  if (strategyReport.value?.category === selectedCategory.value) return
-
+  if (!refresh && strategyReport.value?.category === selectedCategory.value) return
+  stopPolling()
+  const request = new AbortController()
+  reportRequest = request
   strategyLoading.value = true
   try {
-    strategyReport.value = await fetchMarketStrategyReport(selectedCategory.value)
-  } catch (error) {
-    strategyError.value = error instanceof Error ? error.message : '策略报告加载失败'
+    const report = await fetchMarketStrategyReport(selectedCategory.value, refresh, request.signal)
+    if (!request.signal.aborted) strategyReport.value = report
+  } catch {
+    if (!request.signal.aborted) strategyError.value = '暂时无法获取报告，请检查网络后重试。'
   } finally {
-    strategyLoading.value = false
+    if (!request.signal.aborted) strategyLoading.value = false
   }
 }
 
-async function retryStrategyReport() {
-  strategyReport.value = null
-  await openStrategyReport()
+function retryStrategyReport() {
+  openStrategyReport(!!strategyReport.value?.fallback)
 }
 
 function openAddStrategyDialog() {
@@ -305,7 +326,7 @@ function downloadStrategyWord() {
     <div class="source-row">
       <section class="source-card">
         <label for="category-select">商品品类 <b>*</b></label>
-        <el-select id="category-select" v-model="selectedCategory" class="category-select">
+        <el-select id="category-select" v-model="selectedCategory" class="category-select" @change="loadAnalysis()">
           <el-option v-for="category in categories" :key="category" :label="category" :value="category" />
         </el-select>
         <el-button class="fetch-button" type="primary" :loading="loading" @click="loadAnalysis()">
@@ -314,13 +335,16 @@ function downloadStrategyWord() {
         </el-button>
       </section>
       <section class="data-status">
-        <div class="status-copy">
-          <el-icon class="status-icon"><CircleCheckFilled /></el-icon>
-          <strong>数据获取成功</strong>
-          <span class="status-divider"></span>
-          <span>共 {{ analysis?.total ?? 0 }} 条商品</span>
-          <span class="status-divider"></span>
-          <span>更新于 {{ analysis?.updatedAt ?? '--' }}<template v-if="refreshedAt"> · {{ refreshedAt }}</template></span>
+        <div class="status-copy" aria-live="polite" :class="{ failed: loadFailed, muted: !analysis?.total }">
+          <el-icon class="status-icon" :class="{ 'is-loading': loading }">
+            <component :is="loading ? Loading : analysis?.total ? CircleCheckFilled : WarningFilled" />
+          </el-icon>
+          <strong>{{ dataState }}</strong>
+          <template v-if="analysis">
+            <span class="status-divider"></span>
+            <span>共 {{ analysis.total }} 条商品</span>
+            <span v-if="analysis.total && analysis.updatedAt">更新于 {{ analysis.updatedAt }}</span>
+          </template>
         </div>
         <button class="refresh-button" type="button" aria-label="刷新数据" :disabled="loading" @click="loadAnalysis(true)">
           <el-icon :class="{ spinning: loading }"><Refresh /></el-icon>
@@ -328,6 +352,11 @@ function downloadStrategyWord() {
       </section>
     </div>
 
+    <el-skeleton v-if="loading" animated :rows="6" style="margin-top:24px" />
+    <el-empty v-else-if="!analysis?.total" :description="loadFailed ? '获取失败，请检查服务连接后重试' : selectedCategory + '暂无竞品数据'">
+      <el-button v-if="loadFailed" type="primary" @click="loadAnalysis()">重新获取</el-button>
+    </el-empty>
+    <template v-else>
     <nav class="result-tabs" aria-label="分析数据类型">
       <button :class="{ active: activeTab === 'analysis' }" @click="activeTab = 'analysis'">分析结果</button>
       <button :class="{ active: activeTab === 'raw' }" @click="activeTab = 'raw'">原始数据</button>
@@ -337,15 +366,15 @@ function downloadStrategyWord() {
       <div class="overview-grid">
         <section class="panel price-panel">
           <h2><el-icon class="heading-icon"><Histogram /></el-icon>价格区间分布</h2>
-          <div class="bar-chart">
+          <div class="bar-chart" :style="{ '--columns': analysis.priceRanges.length }">
             <div class="y-axis">
-              <span v-for="tick in [40, 30, 20, 10, 0]" :key="tick">{{ tick }}%</span>
+              <span v-for="tick in ticks" :key="tick">{{ tick }}%</span>
             </div>
             <div class="bar-plot">
               <div class="grid-lines"><i v-for="tick in 5" :key="tick"></i></div>
               <div class="bar-columns">
                 <div v-for="item in analysis?.priceRanges ?? []" :key="item.label" class="bar-column">
-                  <div class="bar-track" :style="{ '--bar-height': `${item.value * 2.5}%` }">
+                  <div class="bar-track" :style="{ '--bar-height': `${Math.min(100, item.value / axisMax * 100)}%` }">
                     <strong>{{ item.value }}%</strong>
                     <i></i>
                   </div>
@@ -468,7 +497,7 @@ function downloadStrategyWord() {
     <section v-if="activeTab === 'analysis'" class="panel strategy-panel">
       <div class="strategy-heading">
         <h2><el-icon><Trophy /></el-icon>市场机会与产品策略 <span>核心建议</span></h2>
-        <el-button type="primary" round @click="openStrategyReport">
+        <el-button type="primary" round @click="openStrategyReport()">
           查看完整策略<el-icon><ArrowRight /></el-icon>
         </el-button>
       </div>
@@ -482,7 +511,7 @@ function downloadStrategyWord() {
             </div>
             <p>{{ analysis?.strategy?.opportunitySummary }}</p>
           </div>
-          <el-icon class="opportunity-art" aria-hidden="true"><Headset /></el-icon>
+          <el-icon class="opportunity-art" aria-hidden="true"><component :is="categoryIcons[selectedCategory] || Box" /></el-icon>
         </section>
         <section class="strategy-price">
           <h3><el-icon><PriceTag /></el-icon>建议测试价格带</h3>
@@ -515,7 +544,7 @@ function downloadStrategyWord() {
           原始竞品数据
           <span class="product-count">（共 {{ analysis?.total ?? 0 }} 条）</span>
         </h2>
-        <span class="raw-hint">当前展示部分竞品数据</span>
+        <span class="raw-hint">共展示 {{ tableRows.length }} 款竞品</span>
       </div>
       <div class="table-scroll list-viewport">
         <table class="product-table">
@@ -566,8 +595,10 @@ function downloadStrategyWord() {
       </div>
     </section>
 
+    </template>
     <el-dialog
       v-model="strategyDialogVisible"
+      @close="stopPolling"
       title="AI 市场分析报告"
       width="min(1120px, 94vw)"
       top="4vh"
@@ -575,7 +606,7 @@ function downloadStrategyWord() {
       :close-on-click-modal="false"
     >
       <div class="strategy-report-toolbar">
-        <span v-if="strategyReport">品类：{{ strategyReport.category }}</span>
+        <span>品类：{{ selectedCategory }}</span>
         <div>
           <el-button :disabled="strategyLoading || !!strategyError" @click="downloadStrategyPdf">
             <el-icon><Download /></el-icon>下载 PDF
@@ -588,8 +619,15 @@ function downloadStrategyWord() {
           </el-button>
         </div>
       </div>
-      <div v-if="strategyLoading" class="strategy-report-state">
-        <el-icon class="is-loading"><Refresh /></el-icon>正在加载 AI 分析报告...
+      <div v-if="strategyLoading" class="report-progress" aria-live="polite">
+        <el-alert type="info" :closable="false">
+          <template #title><el-icon class="is-loading"><Refresh /></el-icon> 正在生成 AI 报告，可关闭窗口，稍后重新打开查看。</template>
+        </el-alert>
+        <h3>市场数据速览</h3>
+        <p v-for="finding in analysis?.findings" :key="finding">{{ finding }}</p>
+        <h3>建议测试价格带 · {{ analysis?.strategy?.recommendedPriceRange }}</h3>
+        <p>{{ analysis?.strategy?.priceBasis }}</p>
+        <p v-for="reason in analysis?.strategy?.opportunityReasons" :key="reason">{{ reason }}</p>
       </div>
       <el-result
         v-else-if="strategyError"
@@ -599,7 +637,14 @@ function downloadStrategyWord() {
       >
         <template #extra><el-button type="primary" @click="retryStrategyReport">重试</el-button></template>
       </el-result>
-      <article v-else ref="strategyContentRef" class="strategy-markdown-body" v-html="renderedStrategy"></article>
+      <template v-else>
+        <el-alert v-if="strategyReport?.fallback" type="warning" :closable="false">
+          <template #title>模型暂未返回完整报告，以下为统计版。
+            <el-button link type="primary" @click="retryStrategyReport">重新生成 AI 报告</el-button>
+          </template>
+        </el-alert>
+        <article ref="strategyContentRef" class="strategy-markdown-body" v-html="renderedStrategy"></article>
+      </template>
     </el-dialog>
 
     <el-dialog
@@ -710,6 +755,10 @@ function downloadStrategyWord() {
 </template>
 
 <style scoped>
+.report-progress { padding: 16px; max-height: 60vh; overflow: auto; color: #456184; }
+.report-progress h3 { color: #183c73; margin: 20px 0 10px; }
+.report-progress p { margin: 6px 0; line-height: 1.7; font-weight: 500; }
+
 .market-page {
   position: relative;
   max-width: 1720px;
@@ -963,7 +1012,7 @@ function downloadStrategyWord() {
 
 .bar-chart {
   display: flex;
-  height: 160px;
+  height: 147px;
   margin-top: 8px;
 }
 
@@ -973,7 +1022,7 @@ function downloadStrategyWord() {
   flex: 0 0 auto;
   flex-direction: column;
   justify-content: space-between;
-  padding: 5px 8px 25px 0;
+  padding: 12px 8px 13px 0;
   color: #4a5b7c;
   font-size: 14px;
   text-align: right;
@@ -983,7 +1032,7 @@ function downloadStrategyWord() {
   position: relative;
   min-width: 0;
   flex: 1;
-  margin-top: 3px;
+  margin-top: 24px;
   border-bottom: 1px solid #d7e1f0;
 }
 
@@ -1045,7 +1094,6 @@ function downloadStrategyWord() {
   display: block;
   width: 100%;
   height: var(--bar-height);
-  min-height: 5px;
   border-radius: 4px 4px 0 0;
   background: linear-gradient(180deg, #68aff7, #3685ed);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
@@ -2477,4 +2525,8 @@ function downloadStrategyWord() {
   .products-heading, .products-heading h2 { flex-wrap: wrap; height: auto; }
   .products-panel, .source-card, .data-status { min-width: 0; }
 }
+.status-copy.muted :is(strong,.status-icon) { color: #627692; }
+.status-copy.failed :is(strong,.status-icon) { color: #b53838; }
+.bar-chart { overflow-x: auto; overflow-y: hidden; }
+.bar-plot { min-width: calc(var(--columns) * 64px); }
 </style>

@@ -11,14 +11,14 @@ from app.services.retrieval import fragments, rank
 lock = Lock()
 
 
-@lru_cache(maxsize=1)
-def collection():
+@lru_cache(maxsize=16)
+def collection(scope="all"):
     import chromadb
     from chromadb.config import Settings
     s = get_settings()
     client = chromadb.HttpClient(host=s.chroma_host, port=s.chroma_port,
                                  settings=Settings(anonymized_telemetry=False))
-    key = hashlib.sha256(s.embedding_model_name.encode()).hexdigest()[:12]
+    key = hashlib.sha256((s.embedding_model_name + scope).encode() if scope != "all" else s.embedding_model_name.encode()).hexdigest()[:12]
     return client.get_or_create_collection("qa_" + key, metadata={"hnsw:space": "cosine"},
                                            embedding_function=None)
 
@@ -32,14 +32,14 @@ def embed(texts):
     return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
 
 
-def semantic(query, rows):
+def semantic(query, rows, scope="all"):
     pieces = {}
     for row in rows:
         for piece in fragments(row["content"]):
             key = hashlib.sha256(str((row["id"], row["title"], piece)).encode()).hexdigest()
             pieces[key] = (row, piece)
     with lock:
-        store = collection()
+        store = collection(scope)
         existing = set(store.get(include=[])["ids"])
         stale = existing - pieces.keys()
         if stale:
@@ -55,12 +55,12 @@ def semantic(query, rows):
             if k in pieces]
 
 
-def search(query, rows):
+def search(query, rows, scope="all"):
     ranked = rank(query, rows)
     if not rows:
         return [], "关键词"
     try:
-        vectors = semantic(query, rows)
+        vectors = semantic(query, rows, scope)
     except Exception as exc:
         logging.getLogger(__name__).warning("向量检索不可用 %s", type(exc).__name__)
         return ranked, "关键词（向量服务不可用）"

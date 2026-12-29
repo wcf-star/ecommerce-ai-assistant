@@ -69,6 +69,7 @@ def main() -> None:
     parser.add_argument("--json", required=True, help="采集 JSON 路径")
     parser.add_argument("--images", required=True, help="主图目录路径")
     parser.add_argument("--storage", default=str(DEFAULT_STORAGE), help="项目 storage 目录")
+    parser.add_argument("--merge-reviews", action="store_true", help="保留原评价，按用户、日期、规格和正文去重追加")
     args = parser.parse_args()
 
     items = json.loads(Path(args.json).read_text(encoding="utf-8"))
@@ -163,14 +164,24 @@ def main() -> None:
                 created += 1
                 existing = product
 
-            # 幂等：先清掉该商品的旧评价，再重新导入
-            session.execute(delete(ProductReview).where(ProductReview.product_id == existing.id))
+            known = set()
+            if args.merge_reviews:
+                known = set(session.execute(select(
+                    ProductReview.user, ProductReview.review_date, ProductReview.sku, ProductReview.content
+                ).where(ProductReview.product_id == existing.id)).tuples())
+            else:
+                session.execute(delete(ProductReview).where(ProductReview.product_id == existing.id))
 
             for review in item.get("reviews") or []:
                 content = review.get("content")
                 if not is_valid_review(content):
                     reviews_filtered += 1  # 无效评价（空/纯符号/过短）
                     continue
+                if args.merge_reviews:
+                    key = tuple(clean(review.get(k)) for k in ("user", "date", "sku", "content"))
+                    if key in known:
+                        continue
+                    known.add(key)
                 session.add(ProductReview(
                     product_id=existing.id,
                     user=clean(review.get("user")),

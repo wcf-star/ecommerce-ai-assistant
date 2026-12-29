@@ -1,5 +1,5 @@
 from app.db.session import Base, engine, SessionLocal
-from app.models.chat import Conversation, DemoRecord
+from app.models.chat import Conversation, DemoRecord, ChatProduct
 
 DEMO = {
     "check_inventory": ("库存查询", "无线蓝牙耳机白色款剩余 128 件，预计 1～3 个工作日内发货。"),
@@ -15,6 +15,6 @@ def seed(session):
 
 
 if __name__ == "__main__":
-    Base.metadata.create_all(engine, tables=[Conversation.__table__, DemoRecord.__table__])
+    Base.metadata.create_all(engine, tables=[ChatProduct.__table__, Conversation.__table__, DemoRecord.__table__])
     with SessionLocal.begin() as db:
         seed(db)

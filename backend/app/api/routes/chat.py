@@ -16,7 +16,9 @@ from app.agents.graph import build
 from app.agents.tools import TOOLS
 from app.core.config import get_settings
 from app.db.session import SessionLocal
-from app.models.chat import Conversation, DemoRecord
+from app.models.chat import Conversation, DemoRecord, ChatProduct
+from app.models.workflow import KnowledgeDocument, ReviewTask
+from app.models.material import MaterialDraft
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 Owner = Annotated[str, Header(alias="X-Chat-Key", pattern="^[a-f0-9]{64}$")]
@@ -39,8 +41,17 @@ def load(db, owner, cid):
     return row
 
 
-def view(row):
-    return {"id": row.id, "start": row.started, "messages": row.messages, "pending": row.pending}
+def products(db):
+    rows = db.execute(select(KnowledgeDocument.task_id, KnowledgeDocument.version,
+                             KnowledgeDocument.title, MaterialDraft.input_payload["category"].as_string())
+                      .join(ReviewTask, ReviewTask.id == KnowledgeDocument.task_id)
+                      .join(MaterialDraft, MaterialDraft.id == ReviewTask.draft_id)
+                      .where(KnowledgeDocument.status == "active").order_by(KnowledgeDocument.id.desc()))
+    return {tid: dict(id=tid, version=v, name=t.rsplit(" · ", 1)[0], category=c) for tid,v,t,c in rows}
+
+
+def view(row, binding=None):
+    return {"id": row.id, "productId": binding.task_id if binding else None, "version": binding.version if binding else None, "start": row.started, "messages": row.messages, "pending": row.pending}
 
 
 @router.get("/sessions")
@@ -48,16 +59,25 @@ def sessions(key: Owner):
     with SessionLocal() as db:
         rows = db.scalars(select(Conversation).where(Conversation.owner == owner_id(key))
                           .order_by(Conversation.updated_at.desc(), Conversation.started.desc()))
-        return {"sessions": [view(row) for row in rows], "model": get_settings().model_name,
+        bindings = {b.conversation_id: b for b in db.scalars(select(ChatProduct).join(
+            Conversation, Conversation.id == ChatProduct.conversation_id).where(Conversation.owner == owner_id(key)))}
+        return {"products": list(products(db).values()), "sessions": [view(row, bindings.get(row.id)) for row in rows], "model": get_settings().model_name,
                 "tools": list(TOOLS), "demo": {d.name: d.data for d in db.scalars(select(DemoRecord))}}
 
 
 @router.post("/sessions")
-def create(key: Owner):
+def create(key: Owner, product_id: int | None = None):
     with SessionLocal.begin() as db:
         row = Conversation(id=str(uuid4()), owner=owner_id(key), started=now(), messages=[], pending=False)
         db.add(row)
-        return view(row)
+        binding = None
+        if product_id is not None:
+            product = products(db).get(product_id)
+            if not product:
+                raise HTTPException(404, "商品未生效")
+            binding = ChatProduct(conversation_id=row.id, task_id=product_id, version=product["version"])
+            db.add(binding)
+        return view(row, binding)
 
 
 @router.post("/sessions/{cid}/feedback")
@@ -79,6 +99,10 @@ def execute(owner, cid, text, resume, emit):
         row = load(db, owner, cid)
         if row.pending != resume:
             raise ValueError("会话状态已更新，请刷新")
+        binding = db.get(ChatProduct, cid)
+        product = products(db).get(binding.task_id) if binding else None
+        if binding and (not product or product["version"] != binding.version):
+            raise ValueError("商品版本已更新，请新建会话")
         history = [{"user": bool(m.get("user")), "text": m["text"][:500]} for m in row.messages[-10:]]
     trace = []
 
@@ -90,7 +114,7 @@ def execute(owner, cid, text, resume, emit):
     checkpoint_path.parent.mkdir(exist_ok=True)
     config = {"configurable": {"thread_id": cid}, "recursion_limit": 24}
     request = Command(resume=text) if resume else {
-        "question": text, "history": history, "results": [], "calls": [], "sources": [],
+        "product": product, "question": text, "history": history, "results": [], "calls": [], "sources": [],
         "answer": "", "retries": 0, "reason": "", "tokens": 0,
     }
     asked = now()

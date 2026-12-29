@@ -36,6 +36,11 @@ FEATURE_KEYWORDS = [
     "无线", "运动", "超长续航", "华强北", "新款", "防水", "低延迟", "游戏", "通话",
     "舒适", "轻", "充电", "Type-C", "快充", "智能", "触控", "HiFi", "重低音",
 ]
+CATEGORY_FEATURES = {
+    "行李箱": "万向轮 前开口 前置 静音 登机 大容量 扩展 密码锁 铝框 拉杆 轻便 加厚 旅行箱".split(),
+    "记号笔": "防水 速干 双头 油性 水性 可擦 大容量 勾线 粗头 细头 彩色 黑色 白板笔 荧光笔".split(),
+    "充电宝": "快充 自带线 大容量 超薄 小巧 便携 磁吸 无线 数显 3C 充电宝 20000毫安 10000毫安".split(),
+}
 DEFAULT_RISKS = {
     "续航": ["续航不足", "续航短", "耗电", "电量"],
     "连接": ["断连", "连接不稳", "断断续续", "连不上"],
@@ -115,14 +120,15 @@ def classify_sentiment(text: str) -> str:
 def count_words(words: list[str], text: str) -> Counter:
     c = Counter()
     for w in words:
-        c[w] += text.count(w)
+        if w in text:
+            c[w] += text.count(w)
     return c
 
 
-def compute_title_nlp(titles: list[str]) -> dict:
+def compute_title_nlp(titles: list[str], category: str = "") -> dict:
     counter = Counter()
     for title in titles:
-        counter.update(count_words(FEATURE_KEYWORDS, title or ""))
+        counter.update(count_words(CATEGORY_FEATURES.get(category, FEATURE_KEYWORDS), title or ""))
     return {
         "keywords": [{"label": k, "count": c} for k, c in counter.most_common(8)],
         "highlights": [k for k, _ in counter.most_common(5)],

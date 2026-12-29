@@ -3,7 +3,7 @@ import { computed } from 'vue'
 const props = defineProps({ message: Object, active: String })
 const steps = computed(() => props.message?.trace || [])
 const calls = computed(() => steps.value.filter(s => s.tool))
-const labels = { plan: '选择工具', tools: '调用工具', write: '准备回答', check: '校验', human: '人工介入', end: '完成' }
+const labels = { plan: '选择工具', skills: '选择技能', tools: '调用工具', write: '准备回答', check: '校验', human: '人工介入', end: '完成' }
 </script>
 
 <template>

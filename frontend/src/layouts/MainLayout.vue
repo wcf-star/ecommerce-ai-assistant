@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NotificationCenter from '../components/NotificationCenter.vue'
 import StrategyAttachmentNotice from '../components/StrategyAttachmentNotice.vue'
@@ -16,6 +16,15 @@ import {
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
+const main = ref(null)
+const positions = new Map()
+watch(() => route.name, (_, previous) => {
+  const el = main.value.$el
+  positions.set(previous, [el.scrollLeft, el.scrollTop])
+}, { flush: 'pre' })
+watch(() => route.name, name => {
+  main.value.$el.scrollTo(...(positions.get(name) || [0, 0]))
+}, { flush: 'post' })
 const collapsed = ref(false)
 const menu = [
   { index: '/market', label: '市场分析', icon: DataAnalysis },
@@ -77,9 +86,13 @@ const activeMenu = computed(() => route.path)
         </el-dropdown>
       </el-header>
 
-      <el-main class="main-content">
+      <el-main ref="main" class="main-content">
         <StrategyAttachmentNotice />
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <KeepAlive>
+            <component :is="Component" />
+          </KeepAlive>
+        </router-view>
       </el-main>
     </el-container>
   </el-container>

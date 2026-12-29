@@ -1,10 +1,9 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { Bell, ChatDotRound, CircleCheck, Clock, Refresh } from '@element-plus/icons-vue'
 import { notificationsApi } from '../api/agent'
 
-const route = useRoute()
 const router = useRouter()
 const visible = ref(false)
 const rows = ref([])
@@ -56,7 +55,6 @@ onUnmounted(() => {
   window.removeEventListener('notifications-changed', refresh)
   document.removeEventListener('visibilitychange', refresh)
 })
-watch(() => route.path, refresh)
 </script>
 
 <template>

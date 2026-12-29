@@ -1,12 +1,19 @@
 """LLM 分析报告：把结构化统计作为上下文交给模型，输出带证据的 Markdown。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
 
-from sqlalchemy import select
+import httpx
+from app.core.config import get_settings
+
+from sqlalchemy import func, select
 
 from app.db.session import SessionLocal
-from app.models import Category, MarketReport
+from app.models import Category, CompetitorProduct, MarketReport
 from app.services.llm import LLMError, chat
 from app.services.market import build_analysis
 
@@ -17,7 +24,11 @@ def build_context(analysis: dict, category_name: str) -> dict:
     nlp = analysis.get("nlp") or {}
     strategy = analysis.get("strategy") or {}
     return {
+        "定价版本": 3,
         "品类": category_name,
+        "按价格带统计付款人数": stats.get("priceBuyerDistribution"),
+        "主测价格依据": strategy.get("recommendedBand"),
+        "评价样本量": nlp.get("reviewCount"),
         "样本量": analysis.get("total"),
         "价格统计": {
             "中位数": stats.get("priceMedian"),
@@ -34,6 +45,7 @@ def build_context(analysis: dict, category_name: str) -> dict:
         "产品形态对比": strategy.get("productForms"),
         "机会点": {
             "标题": strategy.get("opportunityTitle"),
+            "待验证场景": strategy.get("opportunitySummary"),
             "推荐价位": strategy.get("recommendedPriceRange"),
             "理由": strategy.get("opportunityReasons"),
         },
@@ -49,8 +61,13 @@ def build_prompt(context: dict) -> str:
         "1. 每个结论都必须引用下方数据中的具体数字作为证据（例如「60-100 元区间占比 33%」）。\n"
         "2. 凡是无法从数据中得出的结论，必须明确标注为「推测」或「待验证」。\n"
         "3. 不得编造数据；数据里没有的，不要臆造具体百分比。\n\n"
+        "4. 主测价位沿用机会点的推荐价位，说明各档商品占比、付款人数占比和典型单品表现。不要把竞品少当成需求旺盛。"
+        "桶内试价点是限制爆款影响后的加权中位标价。付款人数为样本近似值，不代表转化率或支付意愿。"
+        "5. 结合评价关注点、负面反馈提出具体场景、功能取舍和验证指标。区分真实证据与假设。"
+        "高价款须有可验证的增量价值和需求证据。无依据时不建议溢价，缺少成本时不承诺利润。\n"
+        "6. 全文控制在 800 字以内，每节只写 2 至 3 条关键结论和行动建议，不复述原始数据表。\n"
         "结构化数据：\n"
-        + json.dumps(context, ensure_ascii=False, indent=2)
+        + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     )
 
 
@@ -94,13 +111,14 @@ def build_template_report(analysis: dict, category_name: str) -> str:
 ## 五、产品定位建议
 
 - 建议测试价位：**{strategy.get('recommendedPriceRange') or '待定'}**
+- {strategy.get("priceBasis") or "暂不定价"}。付款人数不代表转化率。
 - 建议产品形态：**{strategy.get('productForm') or '待定'}**
 - 核心卖点：**{strategy.get('coreSellingPoints') or '待定'}**
 
 ## 六、风险提示
 
 - 上述需求与机会判断基于当前 {analysis.get('total', 0)} 款样本，扩大样本后结论可能变化（待验证）。
-- 对续航、连接稳定性等参数建议以实测数据为准，避免绝对化承诺。
+- 产品性能以实测为准，试价前需核算成本和履约费用。
 - 本报告为模板回退版本，未经过模型推理深加工。
 """
 
@@ -115,8 +133,11 @@ def generate_report(category_name: str, refresh: bool = False) -> dict:
                 .where(MarketReport.category_id == category.id)
                 .order_by(MarketReport.id.desc())
             ).scalars().first()
-            if latest is not None:
+            updated = session.scalar(select(func.max(CompetitorProduct.updated_at)).where(
+                CompetitorProduct.category_id == category.id))
+            if latest is not None and (latest.evidence or {}).get("定价版本") == 3 and (updated is None or latest.created_at >= updated):
                 return {
+                    "fallback": latest.model_name == "template-fallback",
                     "id": f"report-{latest.id}",
                     "category": category_name,
                     "title": latest.title,
@@ -132,9 +153,11 @@ def generate_report(category_name: str, refresh: bool = False) -> dict:
         markdown = chat([
             {"role": "system", "content": "你是严谨的电商市场分析师，只基于给定数据作答。"},
             {"role": "user", "content": build_prompt(context)},
-        ], max_tokens=2500, temperature=0.3)
-        model_name = "qwen-plus"
-    except LLMError:
+        ], max_tokens=1600, temperature=0.3, timeout=120)
+        if not isinstance(markdown, str) or not markdown.strip():
+            raise LLMError("模型未返回内容")
+        model_name = get_settings().model_name
+    except (LLMError, httpx.HTTPError, ValueError):
         markdown = build_template_report(analysis, category_name)
         model_name = "template-fallback"
 
@@ -155,9 +178,41 @@ def generate_report(category_name: str, refresh: bool = False) -> dict:
         report_id = report.id
 
     return {
+        "fallback": model_name == "template-fallback",
         "id": f"report-{report_id}",
         "category": category_name,
         "title": title,
         "markdown": markdown,
         "createdAt": datetime.now().isoformat(),
     }
+
+
+# 单进程开发服务内合并同品类请求，已完成报告持久化在 MySQL。
+_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="market-report")
+_lock = Lock()
+_jobs = {}
+
+
+def request_report(category: str, refresh=False, job_id=None):
+    with _lock:
+        now = monotonic()
+        for key, (_, future, started) in list(_jobs.items()):
+            if future.done() and now - started > 600:
+                del _jobs[key]
+        if job_id:
+            job = _jobs.get(job_id)
+            if not job or job[0] != category:
+                return {"state": "expired"}
+            token, future = job_id, job[1]
+        else:
+            for token, (name, future, _) in _jobs.items():
+                if name == category and not future.done():
+                    return {"state": "pending", "job": token}
+            if sum(not f.done() for _, f, _ in _jobs.values()) >= 12:
+                return {"state": "busy"}
+            token = uuid4().hex
+            future = _pool.submit(generate_report, category, refresh)
+            _jobs[token] = (category, future, now)
+    if not future.done():
+        return {"state": "pending", "job": token}
+    return {"state": "done", "report": future.result()}

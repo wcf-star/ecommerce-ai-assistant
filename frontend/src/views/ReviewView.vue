@@ -1,4 +1,5 @@
 <script setup>
+import { usePageRefresh } from '../api/client'
 import { useRoute, useRouter } from 'vue-router'
 const route = useRoute()
 const router = useRouter()
@@ -270,6 +271,7 @@ async function followNotice() {
 }
 onMounted(followNotice)
 watch(() => route.query.notice, id => { if (id && route.name === 'review') followNotice() })
+usePageRefresh('review', () => { if (!route.query.notice) loadData() })
 </script>
 
 <template>

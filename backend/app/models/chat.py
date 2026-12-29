@@ -13,6 +13,13 @@ class Conversation(TimestampMixin, Base):
     pending: Mapped[bool] = mapped_column(default=False)
 
 
+class ChatProduct(Base):
+    __tablename__ = "agent_product_context"
+    conversation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[int]
+    version: Mapped[int]
+
+
 class DemoRecord(Base):
     __tablename__ = "agent_demo_records"
     name: Mapped[str] = mapped_column(String(40), primary_key=True)

@@ -1,4 +1,5 @@
 <script setup>
+import { usePageRefresh } from '../api/client'
 import { useRoute, useRouter } from 'vue-router'
 const route = useRoute()
 const router = useRouter()
@@ -8,10 +9,10 @@ import { ask, createApi, sessionsApi, feedbackApi } from "../api/agent"
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowRight, Box, ChatDotRound, Clock, Document, FolderOpened, Link, Notebook,
-  Paperclip, Plus, Position, Refresh, Tickets, Tools, UserFilled, Van, PriceTag,
+  Goods, Paperclip, Plus, Position, Refresh, Tickets, Tools, UserFilled, Van, PriceTag,
 } from '@element-plus/icons-vue'
 import { fetchKnowledgeData } from '../api/knowledge'
-import { demoAnswer, demoProduct, example, prompts, tools } from './chatDemo'
+import { demoAnswer, demoProduct, example, prompts as demoPrompts, tools } from './chatDemo'
 
 const sessions = ref([example()])
 const current = ref(sessions.value[0])
@@ -26,7 +27,9 @@ async function loadSessions() {
     agent.value = data
     sessions.value = [...data.sessions, example()]
     const target = sessions.value.find(s => s.id === route.query.notice)
-    select(target || sessions.value[0])
+    if (target) select(target)
+    else if (data.sessions.some(s => !s.productId)) select(data.sessions.find(s => !s.productId), true)
+    else await create(null, true)
     if (route.query.notice && route.name === 'chat') {
       if (!target) ElMessage.warning('未找到该会话')
       router.replace({ path: route.path, query: { ...route.query, notice: undefined } })
@@ -51,15 +54,38 @@ const references = computed(() => {
   const refs = current.value.messages.flatMap(m => m.sources || [])
   return [...new Map(refs.map(r => [r.id || r.title, r])).values()]
 })
-const product = computed(() => references.value.find(r => r.taskId))
+const products = computed(() => agent.value?.products || [])
+const lookup = id => products.value.find(p => p.id === id)
+const product = computed(() => lookup(current.value.productId))
+const obsolete = computed(() => current.value.productId && current.value.version !== product.value?.version)
+const picker = ref(false)
+async function changeProduct(id) {
+  picker.value = false
+  await create(id || null, true)
+}
+const scopeDocs = computed(() => library.value.flatMap(g => g.docs).filter(d =>
+  !current.value.productId || (d.taskId === current.value.productId && d.version === current.value.version)))
 const folders = computed(() => library.value.map(group => ({
-  ...group, docs: group.docs.filter(d => (group.name + d.title + d.content).toLowerCase().includes(query.value.trim().toLowerCase())),
-})).filter(g => !query.value.trim() || g.docs.length))
-
+  ...group, docs: group.docs.filter(d => scopeDocs.value.includes(d) &&
+    (group.name + d.title + d.content).toLowerCase().includes(query.value.trim().toLowerCase())),
+})).filter(g => g.docs.length))
+const prompts = computed(() => current.value.demo ? demoPrompts : product.value
+  ? ['分析商品竞争力','定价合理吗？','生成推广方案','优化商品标题']
+  : ['如何提高转化率？','新品如何推广？','查询淘宝平台规则','如何优化标题？'])
+const historyProduct = ref('all')
+const filteredSessions = computed(() => sessions.value.filter(s => historyProduct.value === 'all' ||
+  (!s.demo && (s.productId || 0) === historyProduct.value)))
+const today = computed(() => sessions.value.filter(s => !s.demo && s.messages.length && date(s.start) === date(Date.now())))
+const shortcuts = ['市场分析','价格分析','平台规则检索','竞品对比分析']
+function toolPrompt(name) {
+  draft.value = name === '平台规则检索' ? '请检索淘宝平台规则，核实' :
+    product.value ? '请对当前商品进行' + name : '请对无线蓝牙耳机进行' + name
+}
 async function refresh() {
   loading.value = true
   try {
     const { categories, documents } = await fetchKnowledgeData()
+    if (agent.value) agent.value.products = (await sessionsApi()).data.products
     library.value = categories.map(group => {
       const names = [group.name, ...group.children.map(c => c.name)]
       return { name: group.name, docs: documents.filter(d => d.status === 'active' && names.includes(d.category)) }
@@ -74,26 +100,27 @@ watch([() => route.query.notice, busy], ([id, running]) => {
 })
 
 function show(source, demo = source.demo || current.value.demo) {
-  modal.value = { title: source.title, text: source.content || source.text, demo }
+  modal.value = { title: source.title, text: source.content || source.text, url: source.url, demo }
 }
 function scroll() {
   nextTick(() => { if (feed.value) feed.value.scrollTop = feed.value.scrollHeight })
 }
-function select(session) {
+function select(session, keepDraft = false) {
   selected.value = null
   traceOpen.value = false
+  query.value = ""
   current.value = session
   historyOpen.value = false
-  draft.value = ''
+  if (!keepDraft) draft.value = ''
   if (!session.demo) scroll()
 }
-async function create() {
+async function create(id = current.value.productId, keepDraft = false) {
   if (busy.value) return
   busy.value = true
   try {
-    const { data } = await createApi()
+    const { data } = await createApi(id || undefined)
     sessions.value.unshift(data)
-    select(sessions.value[0])
+    select(sessions.value[0], keepDraft)
   } catch { ElMessage.error('创建会话失败') }
   finally { busy.value = false }
 }
@@ -121,6 +148,7 @@ async function copyAnswer(m) {
 async function send(value, resume = false) {
   const question = value.trim()
   if (!question || busy.value) return
+  if (obsolete.value) return ElMessage.warning("商品版本已变更，请重新选择商品并新建会话")
   const s = current.value
   if (!!s.pending !== resume) return
   const asked = s.demo ? s.messages.at(-1).time + 60000 : Date.now()
@@ -133,6 +161,8 @@ async function send(value, resume = false) {
     return
   }
   busy.value = true
+  const running = new Set()
+  const labels = {analyze_market:'市场分析', analyze_pricing:'智能定价', compare_products:'竞品对比', search_platform_rules:'平台规则', get_product_info:'商品资料'}
   active.value = '连接智能体'
   s.messages.push({ text:'', trace:[], time:Date.now() })
   const m = s.messages.at(-1)
@@ -140,8 +170,13 @@ async function send(value, resume = false) {
   scroll()
   try {
     const result = await ask(s.id, question, resume, event => {
-      if (event.type === 'start') active.value = event.name
-      if (event.type === 'step') m.trace.push(event)
+      if (event.type === 'start') running.add(event.name)
+      if (event.type === 'step') {
+        running.delete(event.name)
+        m.trace.push(event)
+        if (event.name === '加载技能' && event.summary !== '基础工具') traceOpen.value = true
+      }
+      active.value = [...running].map(n => labels[n] || n).join('、') || '处理中'
       if (event.type === 'token') { active.value = '输出回答'; m.text += event.text }
       scroll()
     })
@@ -173,6 +208,7 @@ function enter(e) {
     send(draft.value, !!current.value.pending)
   }
 }
+usePageRefresh('chat', refresh)
 </script>
 
 <template>
@@ -186,7 +222,7 @@ function enter(e) {
           <div>{{ agent?.tools.length || 0 }} 个工具 · 会话记忆{{ agent ? '已开启' : '未连接' }}</div>
         </section>
         <section class="library">
-          <h2><el-icon><Notebook /></el-icon>知识库<button @click="refresh" :disabled="loading"><el-icon :class="{ 'is-loading': loading }"><Refresh /></el-icon>更新</button></h2>
+          <h2><el-icon><Notebook /></el-icon>{{ current.productId ? "商品知识库" : "全部知识库" }}<button @click="refresh" :disabled="loading"><el-icon :class="{ 'is-loading': loading }"><Refresh /></el-icon>更新</button></h2>
           <el-input v-model="query" clearable placeholder="搜索知识库内容..." />
           <div class="folders">
             <button v-for="g in folders" :key="g.name" @click="modal = { title: g.name, docs: g.docs }">
@@ -196,34 +232,44 @@ function enter(e) {
           </div>
         </section>
         <section class="tools">
-          <h2><el-icon><Tools /></el-icon>常用工具<small>演示数据</small></h2>
+          <h2><el-icon><Tools /></el-icon>运营工具</h2>
+          <button v-for="(name,i) in shortcuts" :key="name" :disabled="busy || current.demo" @click="toolPrompt(name)">
+            <el-icon><component :is="toolIcons[i]" /></el-icon>{{ name }}<el-icon><ArrowRight /></el-icon>
+          </button>
+          <details><summary>更多工具 · 演示</summary>
           <button v-for="(tool,i) in tools" :key="tool.title" @click="show(agent?.demo[['', 'get_order_status', 'check_inventory', 'track_logistics'][i]] || tool,true)">
             <el-icon><component :is="toolIcons[i]" /></el-icon>{{ tool.title }}<el-icon><ArrowRight /></el-icon>
           </button>
+          </details>
         </section>
         <section class="stats">
-          <h2>今日对话统计<small>演示数据</small><button @click="show({title:'今日对话统计',text:'今日共 48 次对话，44 次已解决，4 次待跟进。平均响应时间为 1.2 分钟。'},true)">查看更多 ›</button></h2>
-          <div><span><b>48</b>对话总数</span><span><b>92%</b>解决率</span><span><b>1.2 <small>分钟</small></b>平均响应</span></div>
+          <h2>今日新会话</h2>
+          <div><span><b>{{ today.length }}</b>会话总数</span><span><b>{{ today.filter(s=>s.productId).length }}</b>商品问答</span><span><b>{{ today.filter(s=>s.pending).length }}</b>待人工</span></div>
         </section>
       </aside>
 
       <main>
         <nav>
-          <button :class="{ active: !historyOpen }" @click="historyOpen = false; scroll()"><el-icon><ChatDotRound /></el-icon>与客服对话</button>
+          <button :class="{ active: !historyOpen }" @click="historyOpen = false; scroll()"><el-icon><ChatDotRound /></el-icon>智能体对话</button>
           <button :class="{ active: historyOpen }" @click="historyOpen = true"><el-icon><Clock /></el-icon>会话记录</button>
           <button class="new" :disabled="busy" @click="create"><el-icon><Plus /></el-icon>新建会话</button>
         </nav>
         <div v-if="historyOpen" class="history">
           <p>当前浏览器关联的服务端会话</p>
-          <button v-for="s in sessions" :key="s.id" :disabled="busy" @click="select(s)">
-            <span>{{ s.demo ? '【演示】' : '' }}{{ s.messages[0]?.text || '新会话' }}</span><small>{{ date(s.start) }} {{ time(s.start) }}</small><el-icon><ArrowRight /></el-icon>
+          <el-select v-model="historyProduct" aria-label="按商品筛选">
+            <el-option label="全部会话" value="all" /><el-option label="通用问答" :value="0" />
+            <el-option v-for="p in products" :key="p.id" :value="p.id" :label="'#'+p.id+' '+p.name" />
+          </el-select>
+          <button v-for="s in filteredSessions" :key="s.id" :disabled="busy" @click="select(s)">
+            <span>{{ s.demo ? '【演示】' : s.productId ? '#' + s.productId + ' ' + (lookup(s.productId)?.name || '历史商品') + ' · ' : '通用 · ' }}{{ s.messages[0]?.text || '新会话' }}</span><small>{{ date(s.start) }} {{ time(s.start) }}</small><el-icon><ArrowRight /></el-icon>
           </button>
         </div>
         <template v-else>
 
           <div v-if="current.demo" class="demo">演示会话 · 点击新建会话使用 LangGraph 智能体</div>
+          <div v-if="!current.demo" class="mode">{{ obsolete ? '商品版本已变更，请新建会话' : product ? '商品问答 · #' + product.id + ' ' + product.name : '通用问答 · 可咨询运营策略与平台规则' }}</div>
           <div ref="feed" class="feed" aria-live="polite">
-            <div v-if="!current.messages.length" class="welcome"><el-icon><ChatDotRound /></el-icon><h2>有什么可以帮您？</h2>输入商品名或问题，查看已生效的知识片段与来源。</div>
+            <div v-if="!current.messages.length" class="welcome"><el-icon><ChatDotRound /></el-icon><h2>有什么可以帮您？</h2>{{ product ? "可咨询当前商品的参数、价格与竞品表现。" : "可直接提问，或选择商品查看专属资料。" }}</div>
             <article v-for="(m,i) in current.messages" :key="i" :class="{ user: m.user }">
               <div class="avatar">
                 <el-icon v-if="m.user"><UserFilled /></el-icon>
@@ -261,7 +307,20 @@ function enter(e) {
           <div v-if="current.pending" class="demo">人工接管 · 请输入核实后的回复并确认恢复</div>
           <div v-else class="prompts"><button v-for="q in prompts" :key="q" :disabled="busy" @click="send(q)">{{ q }}</button></div>
           <footer>
-            <div><button title="将 TXT 或 MD 文本添加到问题" aria-label="添加文本" @click="fileInput.click()"><el-icon><Paperclip /></el-icon></button>
+            <div>
+              <el-popover v-model:visible="picker" placement="top-start" trigger="click" :width="320">
+                <template #reference>
+                  <button title="选择咨询商品" aria-label="选择咨询商品" :class="{bound:current.productId}" :disabled="busy || !agent || current.pending"><el-icon><Goods /></el-icon></button>
+                </template>
+                <strong>咨询商品</strong>
+                <el-select style="margin:10px 0" :model-value="current.productId || undefined" filterable clearable
+                  aria-label="咨询商品" placeholder="搜索商品名称" @change="changeProduct">
+                  <el-option v-for="p in products" :key="p.id" :value="p.id" :label="'#'+p.id+' '+p.name+' · V'+p.version" />
+                </el-select>
+                <small>切换商品将新建会话，保留当前输入。</small>
+                <el-button v-if="current.productId" link type="primary" @click="changeProduct(null)">返回通用问答</el-button>
+              </el-popover>
+              <button title="将 TXT 或 MD 文本添加到问题" aria-label="添加文本" @click="fileInput.click()"><el-icon><Paperclip /></el-icon></button>
               <input ref="fileInput" hidden type="file" accept=".txt,.md" @change="attach" />
               <textarea v-model="draft" rows="1" :maxlength="current.pending ? 2000 : 200" :placeholder="current.pending ? '填写人工回复…' : '请输入您的问题...'" @keydown.enter="enter"></textarea>
             </div>
@@ -292,7 +351,7 @@ function enter(e) {
             <img src="../assets/chat-earbuds.svg" alt="无线蓝牙耳机" />
             <div>{{ demoProduct }}<strong>¥ 199.00 <small>演示</small></strong><button @click="show(tools[0],true)">查看详情 <el-icon><ArrowRight /></el-icon></button></div>
           </div>
-          <button v-else-if="product" class="ref" @click="show(product)">{{ product.title.split(' · ')[0] }}<el-icon><ArrowRight /></el-icon></button>
+          <button v-else-if="product" class="ref" @click="modal={title:product.name,docs:scopeDocs}">#{{ product.id }} {{ product.name }}<el-icon><ArrowRight /></el-icon></button>
           <p v-else>暂无关联商品</p>
         </details>
         <details open class="refs">
@@ -307,6 +366,7 @@ function enter(e) {
       <template v-if="modal">
         <el-tag v-if="modal.demo">演示数据</el-tag>
         <p class="body">{{ modal.text }}</p>
+        <a v-if="modal.url?.startsWith('https://terms.alicdn.com/')" :href="modal.url" target="_blank" rel="noopener noreferrer">查看官方协议原文 ↗</a>
         <button class="ref" v-for="d in modal.docs" :key="d.id" @click="show(d,false)">{{ d.title }}<el-icon><ArrowRight /></el-icon></button>
         <p v-if="modal.docs && !modal.docs.length">该分类暂无已生效文档</p>
       </template>
@@ -445,4 +505,11 @@ details[open] summary { border-bottom:1px solid var(--line); padding-bottom:7px;
 .feedback { display:flex; gap:10px; flex-wrap:wrap; }
 .info span { overflow-wrap:anywhere; }
 @media(max-width:1180px){ .right:has(.switch) { display:flex; align-items:stretch; } }
+footer>div button.bound, footer>div button:hover { color:var(--blue); }
+footer>div button .el-icon {font-size:18px;}
+.mode { padding: 8px 14px; color:#245ba7; background:#ecf3ff; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:none; }
+.tools details { padding:10px 0 0; }
+.tools summary { font-size:13px; color:#536584; }
+.history .el-select { margin:10px 0; }
+.left > section { flex-shrink:0; }
 </style>

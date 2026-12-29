@@ -1,7 +1,10 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
 
+from sqlalchemy import select
+from app.db.session import SessionLocal
+from app.models import Category
 from app.services.market import build_analysis, get_product_detail
-from app.services.report import generate_report
+from app.services.report import generate_report, request_report
 
 router = APIRouter(prefix="/market", tags=["market"])
 
@@ -19,8 +22,17 @@ async def get_market_product(product_id: int):
     return product
 
 
+@router.get("/strategy/task")
+def strategy_task(category: str, refresh: bool = False, job: str | None = None):
+    if not job:
+        with SessionLocal() as db:
+            if not db.scalar(select(Category.id).where(Category.name == category)):
+                raise HTTPException(404, "未找到该品类")
+    return request_report(category, refresh, job)
+
+
 @router.get("/strategy")
-async def get_market_strategy(category: str = "无线蓝牙耳机", refresh: bool = False):
+def get_market_strategy(category: str = "无线蓝牙耳机", refresh: bool = False):
     return generate_report(category, refresh)
 
 

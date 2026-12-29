@@ -43,3 +43,55 @@ class AgentTests(unittest.TestCase):
     def test_missing(self, complete):
         complete.side_effect = [msg('{"指令":"查物流"}'),msg('{"action":"ask","text":"请提供单号"}')]
         self.assertEqual(self.graph.invoke(self.request,self.cfg)["answer"],"请提供单号")
+
+    @patch("app.agents.graph.execute")
+    @patch("app.agents.graph.complete")
+    def test_parallel_skills(self, complete, execute):
+        from threading import Barrier
+        barrier = Barrier(3, timeout=4)
+
+        def tool(name, *args):
+            barrier.wait()
+            return [{"id": name, "title": name, "text": "样本价99元"}], "本地"
+
+        execute.side_effect = tool
+        batch = [call(k)[0]["tool_calls"][0] for k in ("analyze_market", "analyze_pricing", "compare_products")]
+        complete.side_effect = [msg('{"指令":"耳机市场、价格与竞品"}'), ({"tool_calls": batch}, 3),
+                                msg("{}"), msg("99元"), msg('{"ok":true}')]
+        result = self.graph.invoke(self.request, self.cfg)
+        self.assertEqual(len(result["sources"]), 3)
+        prompt = complete.call_args_list[3].args[0]
+        for label in ("市场分析", "智能定价", "竞品对比"):
+            self.assertIn(label, prompt)
+        self.assertNotIn("未联网核验", prompt)
+        self.assertTrue(any(e["name"] == "加载技能" for e in self.events))
+
+    def test_platform_skill(self):
+        from app.agents.registry import instructions
+        self.assertIn("未联网核验", instructions(["search_platform_rules"]))
+        self.assertEqual(instructions(["get_product_info"]), "")
+
+    @patch("app.services.official_rules.httpx.get")
+    def test_official_rules(self, get):
+        import httpx
+        from app.services.official_rules import lookup
+        get.return_value.text = "<p>天猫商户服务协议</p>" + "<p>入驻条件以及标准</p>" * 110
+        hits, _ = lookup("天猫入驻条件", "天猫入驻条件")
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0]["url"].startswith("https://terms.alicdn.com/"))
+        self.assertFalse(lookup("天猫入驻条件", "京东入驻条件")[0])
+        self.assertFalse(lookup("天猫火星移民", "天猫火星移民")[0])
+        get.side_effect = httpx.ReadTimeout("timeout")
+        self.assertFalse(lookup("天猫入驻条件", "天猫入驻条件")[0])
+
+    @patch("app.agents.graph.execute")
+    @patch("app.agents.graph.complete")
+    def test_no_rule_is_not_a_negative_ruling(self, complete, execute):
+        complete.side_effect = [msg('{"指令":"淘宝火星配送"}'), call("search_platform_rules")]
+        execute.return_value = [{"id":"rules-missing", "title":"规则检索结果","text":"无匹配"}], "未命中"
+        self.assertIn("无法确认", self.graph.invoke(self.request, self.cfg)["answer"])
+
+    def test_rule_metadata_is_not_evidence(self):
+        from app.agents.graph import evidence
+        row = dict(title="协议", url="https://example.org/2017", text="查询时间 2026\n条款内容\n原文：2017")
+        self.assertEqual(evidence([row]), [{"title": "协议", "text": "条款内容"}])

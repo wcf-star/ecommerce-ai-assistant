@@ -47,7 +47,7 @@ def _build_prompt(product: str, market: str, audience: str,
         "- position: 核心定位（一句话）\n"
         "- concept: 定位概念说明（2-3 句）\n"
         "- audience: 目标人群\n"
-        "- priceRange: 建议价格区间（基于竞品数据给出，如「60-100 元」）\n"
+        "- priceRange: 建议价格区间（依据主测价格带、付款分布和目标人群需求，结合具体参数，避免仅因竞争少就溢价；依据不足写待验证）\n"
         "- highlights: 核心卖点数组（3-5 个）\n"
         "- sellingPoints: 卖点文案数组（3-5 条，每条一句话）\n"
         "- detail: 详情页提纲（一段文字，含使用场景）\n"
@@ -138,6 +138,7 @@ def generate_material(payload: MaterialInput) -> dict:
     competitor_summary = {
         "品类": category, "样本量": analysis.get("total"),
         "价格中位数": analysis["stats"].get("priceMedian"),
+        "各档付款分布": analysis.get("priceBuyerDistribution"),
         "价格区间": analysis.get("priceRanges"), "高频卖点": analysis.get("highlights"),
         "差评风险": analysis.get("risks"), "用户需求": analysis["nlp"].get("needs"),
         "机会点": analysis.get("strategy"),

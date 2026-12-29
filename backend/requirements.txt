@@ -19,3 +19,4 @@ langgraph-checkpoint-sqlite==2.0.11
 langchain-core==0.3.58
 python-jose[cryptography]==3.4.0
 passlib[bcrypt]==1.7.4
+PyYAML>=6.0,<7

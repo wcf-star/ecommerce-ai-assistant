@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.db.session import SessionLocal
 from app.models import Category, CompetitorProduct, MarketStats, ProductReview
-from app.services.nlp import FEATURE_KEYWORDS, compute_review_nlp, compute_title_nlp
+from app.services.nlp import CATEGORY_FEATURES, FEATURE_KEYWORDS, count_words, compute_review_nlp, compute_title_nlp
 from app.services.opportunity import build_opportunity
 from app.services.stats import compute_stats
 
@@ -22,11 +22,8 @@ def _format_buyers(count: int) -> str:
     return f"{count:,}"
 
 
-def _title_hits(title: str | None) -> Counter:
-    counter = Counter()
-    for kw in FEATURE_KEYWORDS:
-        counter[kw] += (title or "").count(kw)
-    return counter
+def _title_hits(title: str | None, category: str) -> Counter:
+    return count_words(CATEGORY_FEATURES.get(category, FEATURE_KEYWORDS), title or "")
 
 
 def load_category_data(category_name: str) -> tuple[Category | None, list[CompetitorProduct], list[str]]:
@@ -129,7 +126,7 @@ def _findings(stats: dict, title_nlp: dict) -> list[str]:
     return findings
 
 
-def build_analysis(category_name: str) -> dict:
+def build_analysis(category_name: str, *, persist=True) -> dict:
     category, products, reviews = load_category_data(category_name)
 
     empty = {
@@ -143,16 +140,16 @@ def build_analysis(category_name: str) -> dict:
         return empty
 
     stats = compute_stats(products)
-    title_nlp = compute_title_nlp([p.title for p in products])
+    title_nlp = compute_title_nlp([p.title for p in products], category_name)
     review_nlp = compute_review_nlp(reviews, category.id)
-    strategy = build_opportunity(stats, title_nlp, review_nlp, products)
+    strategy = build_opportunity(stats, title_nlp, review_nlp, products, category_name)
 
     payload = {**stats, **title_nlp, **review_nlp, "strategy": strategy}
-    analysis_id = _persist_stats(category.id, payload)
+    analysis_id = _persist_stats(category.id, payload) if persist else None
 
     products_out = []
     for p in products:
-        top = [k for k, _ in _title_hits(p.title).most_common(3)]
+        top = [k for k, _ in _title_hits(p.title, category_name).most_common(3)]
         products_out.append({
             "id": p.id,
             "name": p.title,

@@ -12,7 +12,7 @@ function identity() {
 const options = () => ({ headers: { 'X-Chat-Key': identity() } })
 export const notificationsApi = () => api.get('/notifications', options())
 export const sessionsApi = () => api.get('/chat/sessions', options())
-export const createApi = () => api.post('/chat/sessions', {}, options())
+export const createApi = productId => api.post('/chat/sessions', {}, { ...options(), params: { product_id: productId } })
 export const feedbackApi = (id, data) => api.post('/chat/sessions/' + id + '/feedback', data, options())
 
 export function ask(id, text, resume, onEvent) {

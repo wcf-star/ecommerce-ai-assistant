@@ -1,4 +1,5 @@
 <script setup>
+import { usePageRefresh } from '../api/client'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import MaterialHistoryDetail from '../components/MaterialHistoryDetail.vue'
@@ -316,6 +317,7 @@ onUnmounted(() => {
   detailRequest?.abort()
   window.removeEventListener('strategy-attachments-changed', loadStrategyAttachments)
 })
+usePageRefresh('materials', loadHistory)
 </script>
 
 <template>

@@ -1,4 +1,5 @@
 <script setup>
+import { usePageRefresh } from '../api/client'
 import { computed, onMounted, ref, watch } from 'vue'
 import KnowledgeSearchDrawer from '../components/KnowledgeSearchDrawer.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -255,6 +256,7 @@ function statusLabel(status) {
 }
 
 onMounted(loadKnowledgeData)
+usePageRefresh('knowledge', loadKnowledgeData)
 </script>
 
 <template>
