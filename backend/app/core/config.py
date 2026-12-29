@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     model_gateway_api_key: str = ""
     model_name: str = ""
     vision_model_name: str = ""
-    embedding_model_name: str = "bge-m3"
+    embedding_model_name: str = "text-embedding-v3"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

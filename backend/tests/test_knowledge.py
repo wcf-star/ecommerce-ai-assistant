@@ -12,6 +12,9 @@ from app.main import app
 
 class KnowledgeTests(unittest.TestCase):
     def setUp(self):
+        vectors = patch('app.services.hybrid.semantic', return_value=[])
+        vectors.start()
+        self.addCleanup(vectors.stop)
         engine = create_engine("sqlite://", poolclass=StaticPool,
                                connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)

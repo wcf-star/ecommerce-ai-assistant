@@ -17,7 +17,7 @@ export default defineConfig(async ({ mode, command }) => {
     plugins: [vue()],
     server: {
       port: 5173,
-      proxy: { '/api': target, '/storage': target },
+      proxy: { '/api': { target, ws: true }, '/storage': target },
     },
   }
 })

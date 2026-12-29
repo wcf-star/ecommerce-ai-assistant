@@ -10,7 +10,7 @@ from app.models.common import display_time
 from app.models.knowledge import KnowledgeCategory, ManualDocument
 from app.models.workflow import KnowledgeDocument
 from app.services.knowledge_import import extract
-from app.services.retrieval import rank
+from app.services.hybrid import search
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 CategoryName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
@@ -52,8 +52,9 @@ def list_documents():
 @router.post("/search")
 def search_knowledge(payload: Search):
     with SessionLocal() as session:
-        items = rank(payload.query, documents(session, active_only=True))
-    return {"query": payload.query, "items": items, "warning": None}
+        rows = list(documents(session, active_only=True))
+    items, mode = search(payload.query, rows)
+    return {"query": payload.query, "items": items, "warning": None, "mode": mode}
 
 
 @router.get("/categories")

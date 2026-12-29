@@ -54,3 +54,17 @@ frontend/src/
 docs/               架构和验收说明
 storage/            上传文件与导出文件
 ```
+
+## 智能问答开发运行
+
+在 backend 目录安装 requirements.txt。已有知识库的环境运行
+`python -m scripts.init_agent` 新增会话表及演示表。新环境运行
+`python -m scripts.init_db` 后再启动 FastAPI。Vite 的 /api 代理需启用 WebSocket。
+
+- 打开 /chat，选择「新建会话」进入 LangGraph。示例会话仍使用本地静态数据。
+- 服务端读取 MODEL_GATEWAY_BASE_URL、MODEL_GATEWAY_API_KEY、MODEL_NAME 和 EMBEDDING_MODEL_NAME。网关须支持 OpenAI 兼容的工具调用和向量接口。本机已验证 qwen-plus 和 text-embedding-v3。
+- 知识检索会把已生效的文档分块发送至配置的向量网关。问答会把问题、最近十条消息及命中的依据发送至配置的对话网关。部署前确认数据处理权限。
+- 首次检索及文档变更后的检索会同步 Chroma 索引。向量服务异常时退回关键词。订单、库存和物流仅支持演示记录，示例订单 DEMO-20261225。
+- 业务消息、反馈保存在 MySQL。浏览器仅保存会话访问密钥，清除站点数据后不能通过原密钥找回会话。旧版浏览器本地历史未自动上传。
+- LangGraph 检查点保存在 backend/.agent-state/，请置于静态文件目录外。当前按单进程开发环境运行。人工接管由当前工作台操作者完成。多用户上线前需接入账户鉴权、客服角色权限及共享检查点。
+- 回归测试使用 `python -m unittest discover -s tests -v`，不调用线上模型。

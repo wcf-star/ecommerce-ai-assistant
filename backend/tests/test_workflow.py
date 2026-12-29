@@ -23,6 +23,9 @@ INPUT = dict(category="杯子", product="杯子，1L", market="国内", audience
 
 class Workflow(unittest.TestCase):
     def setUp(self):
+        vectors = patch('app.services.hybrid.semantic', return_value=[])
+        vectors.start()
+        self.addCleanup(vectors.stop)
         stack = ExitStack()
         self.addCleanup(stack.close)
         engine = create_engine("sqlite://", poolclass=StaticPool,

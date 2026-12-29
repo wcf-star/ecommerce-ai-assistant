@@ -533,7 +533,7 @@ onUnmounted(() => {
             </button>
           </div>
           <el-alert v-if="historyError" title="历史记录加载失败，请点击查看全部重试" type="error" :closable="false" />
-          <div class="history-table-scroll">
+          <div class="history-table-scroll list-viewport">
             <table class="materials-table history-table">
               <thead>
                 <tr><th>生成时间</th><th>产品参数</th><th>定位建议</th><th>状态</th><th>操作</th></tr>
@@ -575,7 +575,7 @@ onUnmounted(() => {
         </el-radio-group>
       </div>
       <el-alert v-if="historyError" title="刷新失败，当前显示上次记录" type="warning" :closable="false" />
-      <div class="history-dialog-scroll" v-loading="loading">
+      <div class="history-dialog-scroll list-viewport" v-loading="loading">
         <table class="materials-table history-table">
           <thead>
             <tr><th>生成时间</th><th>产品参数</th><th>定位建议</th><th>状态</th><th>操作</th></tr>
@@ -958,7 +958,7 @@ onUnmounted(() => {
 }
 
 .history-dialog-scroll {
-  max-height: 60vh;
+  --list-height: min(55dvh, 550px);
   overflow-y: auto;
 }
 
@@ -1214,7 +1214,7 @@ onUnmounted(() => {
 }
 
 .history-table-scroll {
-  overflow-x: auto;
+  --list-height: 216px;
 }
 
 .materials-table {

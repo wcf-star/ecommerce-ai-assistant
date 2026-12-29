@@ -264,10 +264,6 @@ onMounted(loadData)
         <h1>审核中心</h1>
         <p>审核 AI 生成的商品资料，确认后同步至知识库</p>
       </div>
-      <div class="review-heading-actions">
-        <span><el-icon><Clock /></el-icon>待处理 {{ tabCounts.pending_review }} 项</span>
-        <el-button :loading="loading" @click="loadData()"><el-icon><Refresh /></el-icon>刷新</el-button>
-      </div>
     </header>
 
     <section class="review-card review-workspace">
@@ -308,10 +304,14 @@ onMounted(loadData)
         />
         <el-button type="primary" class="search-button" @click="search">查询</el-button>
         <el-button class="reset-button" @click="resetFilters">重置</el-button>
+        <div class="review-actions">
+          <span><el-icon><Clock /></el-icon>待处理 {{ tabCounts.pending_review }} 项</span>
+          <el-button :loading="loading" @click="loadData()"><el-icon><Refresh /></el-icon>刷新</el-button>
+        </div>
       </div>
 
       <div class="review-table-wrap">
-        <div class="review-table-scroll">
+        <div class="review-table-scroll list-viewport">
           <table class="review-table">
             <thead>
               <tr>
@@ -698,13 +698,13 @@ onMounted(loadData)
   font-size: 15px;
 }
 
-.review-heading-actions {
+.review-actions {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.review-heading-actions > span {
+.review-actions > span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -712,7 +712,7 @@ onMounted(loadData)
   font-weight: 600;
 }
 
-.review-heading-actions > span .el-icon {
+.review-actions > span .el-icon {
   font-size: 18px;
 }
 
@@ -1225,9 +1225,7 @@ onMounted(loadData)
     font-size: 13px;
   }
 
-  .review-heading-actions > span {
-    display: none;
-  }
+
 
   .review-workspace {
     padding: 0 8px 10px;
@@ -1250,6 +1248,37 @@ onMounted(loadData)
     align-items: flex-start;
     flex-direction: column;
   }
+}
+
+.review-heading { min-height: 88px; }
+.review-tabs { overflow-x: auto; }
+.review-tabs button { flex-shrink: 0; white-space: nowrap; }
+.review-filters { padding-inline: 0; gap: 10px; }
+.review-filters :deep(.el-button) { height: 40px; margin: 0; }
+.review-filters :deep(.el-date-editor) { flex: 0 1 320px; width: 100%; min-width: 0; }
+.review-filters :deep(.el-range-input) { min-width: 0; }
+.review-actions { margin-left: auto; white-space: nowrap; }
+.review-actions > span { padding: 6px 10px; border-radius: 6px; background: #fff6e7; color: #97540b; font-size: 14px; }
+.review-table-scroll { --list-height: clamp(340px, calc(100dvh - 414px), 720px); }
+@media (max-width: 1270px) {
+  .review-filters { display: grid; grid-template-columns: minmax(0, 1fr) 148px minmax(260px, 1fr); }
+  .keyword-filter,.category-filter { width: 100%; min-width: 0; }
+  .review-filters .reset-button { grid-column: 1; grid-row: 2; margin-left: 88px; }
+  .review-filters .search-button { grid-column: 1; grid-row: 2; }
+  .review-actions { grid-column: 2 / -1; grid-row: 2; }
+}
+@media (max-width: 930px) {
+  .review-filters { display: flex; align-items: center; }
+  .review-filters .keyword-filter { flex: 1 1 55%; }
+  .category-filter { width: 38%; }
+  .review-filters :deep(.el-date-editor) { flex-basis: 100%; }
+  .review-filters .reset-button { margin: 0; }
+}
+@media (max-width: 725px) {
+  .review-actions { width: 100%; justify-content: space-between; }
+  .review-heading { aspect-ratio: auto; }
+  .review-filters .el-button { flex: 1; }
+  .review-actions .el-button { flex: none; }
 }
 </style>
 

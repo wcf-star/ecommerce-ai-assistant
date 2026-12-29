@@ -67,3 +67,33 @@ select {
   font-size: 16px;
   font-weight: 600;
 }
+
+/* Stable list regions keep toolbars and pagination outside the scroll area. */
+.list-viewport {
+  height: var(--list-height, clamp(320px, 52dvh, 620px));
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #bdcce2 transparent;
+}
+
+.list-viewport > table > thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f0f4fc;
+  box-shadow: 0 1px #e7edf6;
+}
+
+.list-viewport > table > thead > tr > th {
+  height: 44px;
+}
+
+.list-viewport > table > tbody > tr:only-child > td:is(.empty-row, .empty-table, .no-documents) {
+  height: calc(var(--list-height, 52dvh) - 48px);
+  vertical-align: middle;
+  color: var(--color-muted);
+  text-align: center;
+}
+@media (max-width: 700px) {
+  .list-viewport { max-height: 55dvh; }
+}

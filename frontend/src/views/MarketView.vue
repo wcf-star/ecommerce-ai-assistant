@@ -513,7 +513,7 @@ function downloadStrategyWord() {
         </h2>
         <span class="raw-hint">当前展示部分竞品数据</span>
       </div>
-      <div class="table-scroll">
+      <div class="table-scroll list-viewport">
         <table class="product-table">
           <thead>
             <tr>

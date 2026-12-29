@@ -263,7 +263,6 @@ onMounted(loadKnowledgeData)
       <el-icon><Notebook /></el-icon>
       <h1>知识库</h1>
       <p>管理商品知识、常见问题和业务文档，构建更专业的 AI 客服知识库</p>
-      <el-button :loading="loading" aria-label="刷新知识库" @click="loadKnowledgeData"><el-icon><Refresh /></el-icon></el-button>
     </header>
 
     <KnowledgeSearchDrawer v-model="searchVisible" @detail="openDetails" />
@@ -339,10 +338,11 @@ onMounted(loadKnowledgeData)
             <div class="toolbar-actions">
               <el-button type="primary" :icon="Upload" @click="importCategory = selectedCategory || '商品参数'; importDialog = true">批量导入</el-button>
               <el-button type="primary" :icon="Search" @click="searchVisible = true">检索测试</el-button>
+              <el-button :loading="loading" aria-label="刷新知识库" @click="loadKnowledgeData"><el-icon><Refresh /></el-icon></el-button>
             </div>
           </div>
 
-          <div class="document-table-scroll">
+          <div class="document-table-scroll list-viewport">
             <table class="knowledge-table">
               <thead>
                 <tr>
@@ -528,9 +528,7 @@ onMounted(loadKnowledgeData)
   font-size: 15px;
 }
 
-.knowledge-heading .el-button {
-  margin-left: auto;
-}
+
 
 .knowledge-tabs {
   display: flex;
@@ -1194,5 +1192,20 @@ onMounted(loadKnowledgeData)
   .stat-item strong {
     font-size: 20px;
   }
+}
+
+.toolbar-actions .el-button[aria-label] { flex: none; width: 42px; padding: 0; }
+.document-table-scroll { --list-height: clamp(300px, calc(100dvh - 515px), 610px); }
+@media (max-width: 1450px) {
+  .document-search { flex-basis: 100%; }
+}
+@media (max-width: 1200px) {
+  .toolbar-actions { width: 100%; }
+  .toolbar-select { width: calc(50% - 6px); }
+}
+@media (max-width: 700px) {
+  .toolbar-actions { gap: 5px; }
+  .toolbar-actions .el-button { padding: 0 4px; font-size: 13px; }
+  .toolbar-actions .el-button[aria-label] { width: 34px; }
 }
 </style>

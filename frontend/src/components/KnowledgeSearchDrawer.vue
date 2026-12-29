@@ -55,7 +55,7 @@ async function search() {
         <el-skeleton v-else-if="busy" animated :rows="4" />
         <el-empty v-else-if="!items?.length" :image-size="82" :description="items ? '未找到相关内容，请尝试商品名或关键词' : '输入问题后点击「开始检索」'" />
         <button v-for="(item, i) in items" :key="item.id" class="hit" @click="$emit('detail', item)">
-          <span class="line"><b>{{ i + 1 }}</b><strong>{{ item.title }}</strong><small>文本相似度 <em>{{ item.score.toFixed(2) }}</em></small></span>
+          <span class="line"><b>{{ i + 1 }}</b><strong>{{ item.title }}</strong><small>相关度 <em>{{ item.score.toFixed(2) }}</em></small></span>
           <span class="excerpt">{{ item.snippet }}</span>
           <span class="meta"><el-icon><Document /></el-icon>来源：{{ item.category }}<i />类型：{{ item.source }}</span>
         </button>

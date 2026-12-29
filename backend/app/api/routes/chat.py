@@ -1,13 +1,161 @@
-from fastapi import APIRouter, WebSocket
+import asyncio
+import hashlib
+import logging
+import re
+from pathlib import Path
+from time import time, perf_counter
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
+from sqlalchemy import select
+
+from app.agents.graph import build
+from app.agents.tools import TOOLS
+from app.core.config import get_settings
+from app.db.session import SessionLocal
+from app.models.chat import Conversation, DemoRecord
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+Owner = Annotated[str, Header(alias="X-Chat-Key", pattern="^[a-f0-9]{64}$")]
+running = set()
+checkpoint_path = Path(__file__).resolve().parents[3] / ".agent-state" / "threads.sqlite"
+
+
+def now():
+    return int(time()*1000)
+
+
+def owner_id(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def load(db, owner, cid):
+    row = db.get(Conversation, cid)
+    if not row or row.owner != owner:
+        raise HTTPException(404, "未找到会话")
+    return row
+
+
+def view(row):
+    return {"id": row.id, "start": row.started, "messages": row.messages, "pending": row.pending}
+
+
+@router.get("/sessions")
+def sessions(key: Owner):
+    with SessionLocal() as db:
+        rows = db.scalars(select(Conversation).where(Conversation.owner == owner_id(key))
+                          .order_by(Conversation.updated_at.desc(), Conversation.started.desc()))
+        return {"sessions": [view(row) for row in rows], "model": get_settings().model_name,
+                "tools": list(TOOLS), "demo": {d.name: d.data for d in db.scalars(select(DemoRecord))}}
+
+
+@router.post("/sessions")
+def create(key: Owner):
+    with SessionLocal.begin() as db:
+        row = Conversation(id=str(uuid4()), owner=owner_id(key), started=now(), messages=[], pending=False)
+        db.add(row)
+        return view(row)
+
+
+@router.post("/sessions/{cid}/feedback")
+def feedback(cid: str, payload: dict, key: Owner):
+    with SessionLocal.begin() as db:
+        row = load(db, owner_id(key), cid)
+        messages = list(row.messages)
+        index = payload.get("index")
+        if (type(index) is not int or not 0 <= index < len(messages) or messages[index].get("user")
+                or payload.get("vote") not in ["up", "down"]):
+            raise HTTPException(422, "无效反馈")
+        messages[index] = {**messages[index], "vote": payload["vote"], "comment": str(payload.get("comment", ""))[:200]}
+        row.messages = messages
+
+
+def execute(owner, cid, text, resume, emit):
+    started = perf_counter()
+    with SessionLocal() as db:
+        row = load(db, owner, cid)
+        if row.pending != resume:
+            raise ValueError("会话状态已更新，请刷新")
+        history = [{"user": bool(m.get("user")), "text": m["text"][:500]} for m in row.messages[-10:]]
+    trace = []
+
+    def record(event):
+        if event["type"] == "step":
+            trace.append(event)
+        emit(event)
+
+    checkpoint_path.parent.mkdir(exist_ok=True)
+    config = {"configurable": {"thread_id": cid}, "recursion_limit": 24}
+    request = Command(resume=text) if resume else {
+        "question": text, "history": history, "results": [], "calls": [], "sources": [],
+        "answer": "", "retries": 0, "reason": "", "tokens": 0,
+    }
+    asked = now()
+    with SqliteSaver.from_conn_string(str(checkpoint_path)) as saver:
+        graph = build(saver, record)
+        if resume and not graph.get_state(config).next:
+            raise ValueError("没有待处理的中断")
+        state = graph.invoke(request, config)
+        pending = bool(graph.get_state(config).next)
+    if resume:
+        record({"type":"step", "name":"人工确认", "ms":round((perf_counter()-started)*1000), "summary":"已恢复会话"})
+    answer = (state.get("reason") or "需要人工处理") + "，已暂停，等待人工回复。" if pending else state["answer"]
+    message = {"text": answer, "sources": state.get("sources", []), "time": now(),
+               "trace": trace, "ms": round((perf_counter()-started)*1000),
+               "tokens": 0 if resume else state.get("tokens", 0), "human": resume, "paused": pending}
+    with SessionLocal.begin() as db:
+        row = load(db, owner, cid)
+        row.pending = pending
+        row.messages = row.messages + ([] if resume else [{"user": True, "text": text, "time": asked}]) + [message]
+    return message
 
 
 @router.websocket("/ws")
-async def chat_ws(websocket: WebSocket):
-    await websocket.accept()
-    await websocket.send_json({"type": "connected", "message": "客服会话已连接"})
-    while True:
-        data = await websocket.receive_text()
-        await websocket.send_json({"type": "token", "text": "当前为骨架模式，未连接模型网关。"})
-        await websocket.send_json({"type": "done", "reply": data})
+async def chat_ws(ws: WebSocket):
+    await ws.accept()
+    try:
+        payload = await asyncio.wait_for(ws.receive_json(), 15)
+        cid, key = payload.get("id"), payload.get("key")
+        resume = payload.get("resume") is True
+        text = str(payload.get("text") or "").strip()
+        if (not re.fullmatch("[a-f0-9]{64}", str(key)) or not re.fullmatch("[a-f0-9-]{36}", str(cid))
+                or not 0 < len(text) <= (2000 if resume else 200) or cid in running):
+            await ws.send_json({"type": "error", "text": "请求无效或会话正在处理"})
+            return
+        running.add(cid)
+        try:
+            loop = asyncio.get_running_loop()
+            events = asyncio.Queue()
+
+            def emit(event):
+                loop.call_soon_threadsafe(events.put_nowait, event)
+
+            def run():
+                try:
+                    return execute(owner_id(key), cid, text, resume, emit)
+                finally:
+                    emit(None)
+
+            worker = asyncio.create_task(asyncio.to_thread(run))
+            try:
+                while (event := await events.get()) is not None:
+                    await ws.send_json(event)
+            finally:
+                message = await worker
+            # 先校验再分段送出，避免未核实的内容出现在界面。
+            for i in range(0, len(message["text"]), 8):
+                await ws.send_json({"type": "token", "text": message["text"][i:i+8]})
+                await asyncio.sleep(0.02)
+            await ws.send_json({"type": "done", "message": message})
+        finally:
+            running.discard(cid)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        logging.getLogger(__name__).warning("智能体请求失败 %s", type(exc).__name__)
+        await ws.send_json({"type": "error", "text": "会话或模型服务暂不可用，请刷新后重试。"})
+    finally:
+        await ws.close()

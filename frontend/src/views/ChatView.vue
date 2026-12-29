@@ -1,19 +1,31 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import AgentTrace from "../components/AgentTrace.vue"
+import { ask, createApi, sessionsApi, feedbackApi } from "../api/agent"
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowRight, Box, ChatDotRound, Clock, Document, FolderOpened, Link, Notebook,
   Paperclip, Plus, Position, Refresh, Tickets, Tools, UserFilled, Van, PriceTag,
 } from '@element-plus/icons-vue'
-import { fetchKnowledgeData, searchKnowledge } from '../api/knowledge'
+import { fetchKnowledgeData } from '../api/knowledge'
 import { demoAnswer, demoProduct, example, prompts, tools } from './chatDemo'
 
-const historyKey = 'qa.sessions.v1'
-function restore() {
-  try { return JSON.parse(localStorage.getItem(historyKey) || '[]') } catch { return [] }
+const sessions = ref([example()])
+const current = ref(sessions.value[0])
+const agent = ref(null)
+const traceOpen = ref(false)
+const selected = ref(null)
+const active = ref('')
+const currentTrace = computed(() => selected.value || current.value.messages.findLast(m => m.trace))
+async function loadSessions() {
+  try {
+    const { data } = await sessionsApi()
+    agent.value = data
+    sessions.value = [...data.sessions, example()]
+    select(sessions.value[0])
+  } catch { ElMessage.error('智能体连接失败，请检查后端服务') }
 }
-const sessions = ref([...restore(), example()])
-const current = ref(sessions.value.at(-1))
+
 const historyOpen = ref(false)
 const busy = ref(false)
 const draft = ref('')
@@ -48,55 +60,92 @@ async function refresh() {
   finally { loading.value = false }
 }
 onMounted(refresh)
+onMounted(loadSessions)
 
-function show(source, demo = current.value.demo) {
+function show(source, demo = source.demo || current.value.demo) {
   modal.value = { title: source.title, text: source.content || source.text, demo }
 }
 function scroll() {
   nextTick(() => { if (feed.value) feed.value.scrollTop = feed.value.scrollHeight })
 }
 function select(session) {
+  selected.value = null
+  traceOpen.value = false
   current.value = session
   historyOpen.value = false
   draft.value = ''
-  scroll()
+  if (!session.demo) scroll()
 }
-function create() {
-  const start = Date.now()
-  const session = { id: 'CS' + start, start, messages: [] }
-  sessions.value = sessions.value.filter(s => s.messages.length)
-  sessions.value.unshift(session)
-  select(sessions.value[0])
+async function create() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const { data } = await createApi()
+    sessions.value.unshift(data)
+    select(sessions.value[0])
+  } catch { ElMessage.error('创建会话失败') }
+  finally { busy.value = false }
 }
-async function send(value) {
+function inspect(m) {
+  if (traceOpen.value && selected.value === m) { traceOpen.value = false; return }
+  selected.value = m
+  traceOpen.value = true
+}
+async function vote(m, index, vote) {
+  let comment = ''
+  if (vote === 'down') {
+    try { comment = (await ElMessageBox.prompt('可填写原因，例如知识过时、回答不准确', '反馈', {inputPattern:/^.{0,200}$/, inputErrorMessage:'最多 200 字'})).value || '' }
+    catch { return }
+  }
+  try {
+    await feedbackApi(current.value.id, {index, vote, comment})
+    m.vote = vote
+    ElMessage.success('反馈已记录')
+  } catch { ElMessage.error('提交失败') }
+}
+async function copyAnswer(m) {
+  try { await navigator.clipboard.writeText(m.text); ElMessage.success('已复制') }
+  catch { ElMessage.warning('浏览器未授权复制，请手动选择文本') }
+}
+async function send(value, resume = false) {
   const question = value.trim()
   if (!question || busy.value) return
-  if (question.length > 200) return ElMessage.warning('问题请控制在 200 字以内')
   const s = current.value
+  if (!!s.pending !== resume) return
   const asked = s.demo ? s.messages.at(-1).time + 60000 : Date.now()
-  s.messages.push({ user: true, text: question, time: asked })
-  busy.value = true
+  const before = s.messages.length
+  if (!resume) s.messages.push({ user: true, text: question, time: asked })
   draft.value = ''
-  scroll()
-  let reply
-  try {
-    if (s.demo) reply = demoAnswer(question)
-    else {
-      const { items } = await searchKnowledge(question)
-      const hits = items.slice(0, 3)
-      reply = {
-        text: hits.length ? hits.map(h => h.snippet).join('\n\n') : '已生效的知识中没有找到相关说明，请补充商品名称或换个关键词。',
-        sources: hits.map(h => ({ id: h.id, title: h.title, text: h.snippet, taskId: h.taskId })),
-      }
-    }
-  } catch { reply = { text: '知识库暂时无法连接，请稍后重试。' } }
-  s.messages.push({ ...reply, time: s.demo ? asked + 2000 : Date.now() })
-  busy.value = false
-  if (!s.demo) {
-    try { localStorage.setItem(historyKey, JSON.stringify(sessions.value.filter(item => !item.demo))) }
-    catch { ElMessage.warning('浏览器无法保存本次记录') }
+  if (s.demo) {
+    s.messages.push({ ...demoAnswer(question), time: asked + 2000 })
+    scroll()
+    return
   }
+  busy.value = true
+  active.value = '连接智能体'
+  s.messages.push({ text:'', trace:[], time:Date.now() })
+  const m = s.messages.at(-1)
+  selected.value = m
   scroll()
+  try {
+    const result = await ask(s.id, question, resume, event => {
+      if (event.type === 'start') active.value = event.name
+      if (event.type === 'step') m.trace.push(event)
+      if (event.type === 'token') { active.value = '输出回答'; m.text += event.text }
+      scroll()
+    })
+    Object.assign(m, result)
+    s.pending = result.paused
+  } catch (error) {
+    s.messages.splice(before)
+    selected.value = null
+    draft.value = question
+    ElMessage.error(error.message)
+  } finally {
+    active.value = ''
+    busy.value = false
+    scroll()
+  }
 }
 async function attach(event) {
   const file = event.target.files[0]
@@ -110,7 +159,7 @@ async function attach(event) {
 function enter(e) {
   if (!e.isComposing && !e.shiftKey) {
     e.preventDefault()
-    send(draft.value)
+    send(draft.value, !!current.value.pending)
   }
 }
 </script>
@@ -120,6 +169,11 @@ function enter(e) {
     <header><h1>智能问答</h1><span>基于 RAG 知识库，为您提供专业的电商运营咨询与问题解答</span></header>
     <div class="columns">
       <aside class="left">
+        <section class="agent">
+          <h2><el-icon><ChatDotRound /></el-icon>电商问答智能体<small>{{ agent ? '● 已连接' : '未连接' }}</small></h2>
+          <div>LangGraph · {{ agent?.model || '—' }}</div>
+          <div>{{ agent?.tools.length || 0 }} 个工具 · 会话记忆{{ agent ? '已开启' : '未连接' }}</div>
+        </section>
         <section class="library">
           <h2><el-icon><Notebook /></el-icon>知识库<button @click="refresh" :disabled="loading"><el-icon :class="{ 'is-loading': loading }"><Refresh /></el-icon>更新</button></h2>
           <el-input v-model="query" clearable placeholder="搜索知识库内容..." />
@@ -132,7 +186,7 @@ function enter(e) {
         </section>
         <section class="tools">
           <h2><el-icon><Tools /></el-icon>常用工具<small>演示数据</small></h2>
-          <button v-for="(tool,i) in tools" :key="tool.title" @click="show(tool,true)">
+          <button v-for="(tool,i) in tools" :key="tool.title" @click="show(agent?.demo[['', 'get_order_status', 'check_inventory', 'track_logistics'][i]] || tool,true)">
             <el-icon><component :is="toolIcons[i]" /></el-icon>{{ tool.title }}<el-icon><ArrowRight /></el-icon>
           </button>
         </section>
@@ -149,14 +203,14 @@ function enter(e) {
           <button class="new" :disabled="busy" @click="create"><el-icon><Plus /></el-icon>新建会话</button>
         </nav>
         <div v-if="historyOpen" class="history">
-          <p>此浏览器中的会话记录</p>
+          <p>当前浏览器关联的服务端会话</p>
           <button v-for="s in sessions" :key="s.id" :disabled="busy" @click="select(s)">
             <span>{{ s.demo ? '【演示】' : '' }}{{ s.messages[0]?.text || '新会话' }}</span><small>{{ date(s.start) }} {{ time(s.start) }}</small><el-icon><ArrowRight /></el-icon>
           </button>
         </div>
         <template v-else>
 
-          <div v-if="current.demo" class="demo">演示会话 · 新建会话可查询实际知识库</div>
+          <div v-if="current.demo" class="demo">演示会话 · 点击新建会话使用 LangGraph 智能体</div>
           <div ref="feed" class="feed" aria-live="polite">
             <div v-if="!current.messages.length" class="welcome"><el-icon><ChatDotRound /></el-icon><h2>有什么可以帮您？</h2>输入商品名或问题，查看已生效的知识片段与来源。</div>
             <article v-for="(m,i) in current.messages" :key="i" :class="{ user: m.user }">
@@ -173,33 +227,49 @@ function enter(e) {
                 </svg>
               </div>
               <div class="message">
-                <div class="bubble">{{ m.text }}<template v-if="m.inline"><button class="inline" @click="show(m.sources[0])">【{{ m.sources[0].title }}】</button>。</template>
+                <button v-if="m.trace" class="trace-link" @click="inspect(m)">
+                  {{ active && m === currentTrace ? active + '…' : m.paused ? '等待人工处理' : '执行完成 · ' + m.ms + ' ms' }} <el-icon><ArrowRight /></el-icon>
+                </button>
+                <div v-if="m.text" class="bubble">{{ m.text }}<template v-if="m.inline"><button class="inline" @click="show(m.sources[0])">【{{ m.sources[0].title }}】</button>。</template>
                   <div v-else-if="m.sources?.length" class="citation">
                     <div><el-icon><Document /></el-icon>引用来源：</div>
                     <button v-for="r in m.sources" :key="r.id || r.title" @click="show(r)">{{ r.title }}<el-icon><Link /></el-icon></button>
                   </div>
                 </div>
+                <div v-if="m.trace && m.ms != null && !m.paused" class="feedback">
+                  <button @click="copyAnswer(m)">复制</button>
+                  <button :class="{ chosen:m.vote==='up' }" @click="vote(m,i,'up')">有帮助</button>
+                  <button :class="{ chosen:m.vote==='down' }" @click="vote(m,i,'down')">无帮助</button>
+                  <button v-if="!m.human && current.messages[i-1]?.user && !current.pending" :disabled="busy" @click="send(current.messages[i-1].text)">重新生成</button>
+                </div>
                 <time>{{ time(m.time) }}</time>
               </div>
             </article>
-            <p v-if="busy">正在检索知识库…</p>
+
           </div>
-          <div class="prompts"><button v-for="q in prompts" :key="q" :disabled="busy" @click="send(q)">{{ q }}</button></div>
+          <div v-if="current.pending" class="demo">人工接管 · 请输入核实后的回复并确认恢复</div>
+          <div v-else class="prompts"><button v-for="q in prompts" :key="q" :disabled="busy" @click="send(q)">{{ q }}</button></div>
           <footer>
             <div><button title="将 TXT 或 MD 文本添加到问题" aria-label="添加文本" @click="fileInput.click()"><el-icon><Paperclip /></el-icon></button>
               <input ref="fileInput" hidden type="file" accept=".txt,.md" @change="attach" />
-              <textarea v-model="draft" rows="1" maxlength="200" placeholder="请输入您的问题..." @keydown.enter="enter"></textarea>
+              <textarea v-model="draft" rows="1" :maxlength="current.pending ? 2000 : 200" :placeholder="current.pending ? '填写人工回复…' : '请输入您的问题...'" @keydown.enter="enter"></textarea>
             </div>
-            <button class="send" :disabled="busy" @click="send(draft)"><el-icon><Position /></el-icon>发送</button>
+            <button class="send" :disabled="busy" @click="send(draft, !!current.pending)"><el-icon><Position /></el-icon>{{ current.pending ? '确认恢复' : '发送' }}</button>
           </footer>
         </template>
       </main>
 
       <aside class="right">
+        <nav v-if="!current.demo" class="switch">
+          <button :class="{active:!traceOpen}" @click="traceOpen=false">对话信息</button>
+          <button :class="{active:traceOpen}" @click="traceOpen=true">智能体执行</button>
+        </nav>
+        <section v-if="traceOpen" class="trace-panel"><AgentTrace :message="currentTrace" :active="currentTrace === current.messages.at(-1) ? active : ''" /></section>
+        <template v-else>
         <details open>
           <summary>对话信息</summary>
           <div class="info">
-            <div>会话编号： {{ current.id }}</div>
+            <div>会话编号： <span :title="current.id">{{ current.id.slice(0,14) }}</span></div>
             <div>开始时间： {{ date(current.start) }} {{ time(current.start) }}:{{ new Date(current.start).toTimeString().slice(6,8) }}</div>
             <div>对话时长： {{ duration }} 分钟</div>
             <div>用户来源： <el-icon><Link /></el-icon> {{ current.demo ? '网站咨询（演示）' : '智能问答' }}</div>
@@ -219,6 +289,7 @@ function enter(e) {
           <button v-for="r in references" :key="r.id || r.title" class="ref" @click="show(r)"><el-icon><Document /></el-icon>{{ r.title }}<el-icon><Link /></el-icon></button>
           <p v-if="!references.length">暂无知识引用</p>
         </details>
+        </template>
       </aside>
     </div>
     <el-dialog :model-value="!!modal" :title="modal?.title" width="min(520px, 92vw)" @close="modal = null">
@@ -350,4 +421,17 @@ details[open] summary { border-bottom:1px solid var(--line); padding-bottom:7px;
  footer { padding:8px; gap:6px; }
  footer>div button,.send { padding:8px; }
 }
+.agent { font-size:13px; color:#516b93; padding-block:10px; }
+.agent small { color:#168469; font-size:12px; }
+.agent h2 { font-size:15px; }
+.agent div { margin-top:3px; }
+.left { overflow:auto; scrollbar-width:thin; }
+.library { min-height:200px; }
+.switch { background:white; border-radius:8px; justify-content:space-evenly; }
+.trace-panel { flex:1; overflow:auto; }
+.trace-link,.feedback { font-size:12px; color:#516e98; margin:6px 0; }
+.trace-link,.feedback .chosen { color:var(--blue); }
+.feedback { display:flex; gap:10px; flex-wrap:wrap; }
+.info span { overflow-wrap:anywhere; }
+@media(max-width:1180px){ .right:has(.switch) { display:flex; align-items:stretch; } }
 </style>
