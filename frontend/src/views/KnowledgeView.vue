@@ -499,14 +499,14 @@ onMounted(loadKnowledgeData)
 
 .knowledge-heading {
   display: flex;
-  min-height: clamp(68px, 6.76vw, 120px);
+  min-height: clamp(88px, 6.76vw, 120px);
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   overflow: hidden;
   margin: -14px -22px 0;
   padding: 8px 22px;
-  background: #e4efff url('../assets/knowledge-header.png') center top / 100% auto no-repeat;
+  background: #e4efff url('../assets/knowledge-header.png') center top / 100% 100% no-repeat;
 }
 
 .knowledge-heading > .el-icon {

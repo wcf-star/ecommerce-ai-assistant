@@ -1,10 +1,10 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import NotificationCenter from '../components/NotificationCenter.vue'
 import StrategyAttachmentNotice from '../components/StrategyAttachmentNotice.vue'
 import {
   ArrowDown,
-  Bell,
   Box,
   ChatDotRound,
   CircleCheckFilled,
@@ -34,7 +34,7 @@ const activeMenu = computed(() => route.path)
         <el-icon class="brand-cart"><ShoppingCart /></el-icon>
         <div v-if="!collapsed" class="brand-copy">
           <strong>电商 AI 智能</strong>
-          <span>运营与客服助手</span>
+          <span>运营与问答助手</span>
         </div>
       </div>
 
@@ -62,10 +62,7 @@ const activeMenu = computed(() => route.path)
           <el-icon><Fold /></el-icon>
         </button>
         <div class="topbar-spacer"></div>
-        <button class="notification-button" type="button" aria-label="通知">
-          <el-icon><Bell /></el-icon>
-          <span>3</span>
-        </button>
+        <NotificationCenter />
         <el-dropdown trigger="click">
           <button class="user-button" type="button">
             <span class="user-avatar"><el-icon><UserFilled /></el-icon></span>
@@ -75,7 +72,6 @@ const activeMenu = computed(() => route.path)
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item>个人资料</el-dropdown-item>
-              <el-dropdown-item>退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -102,7 +98,7 @@ const activeMenu = computed(() => route.path)
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #172341;
+  background: #151b39;
   transition: width 0.2s ease;
 }
 

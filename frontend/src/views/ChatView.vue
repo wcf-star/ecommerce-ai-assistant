@@ -1,5 +1,8 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+const route = useRoute()
+const router = useRouter()
+import { watch, computed, nextTick, onMounted, ref } from 'vue'
 import AgentTrace from "../components/AgentTrace.vue"
 import { ask, createApi, sessionsApi, feedbackApi } from "../api/agent"
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -22,7 +25,12 @@ async function loadSessions() {
     const { data } = await sessionsApi()
     agent.value = data
     sessions.value = [...data.sessions, example()]
-    select(sessions.value[0])
+    const target = sessions.value.find(s => s.id === route.query.notice)
+    select(target || sessions.value[0])
+    if (route.query.notice && route.name === 'chat') {
+      if (!target) ElMessage.warning('未找到该会话')
+      router.replace({ path: route.path, query: { ...route.query, notice: undefined } })
+    }
   } catch { ElMessage.error('智能体连接失败，请检查后端服务') }
 }
 
@@ -61,6 +69,9 @@ async function refresh() {
 }
 onMounted(refresh)
 onMounted(loadSessions)
+watch([() => route.query.notice, busy], ([id, running]) => {
+  if (id && !running && route.name === 'chat') loadSessions()
+})
 
 function show(source, demo = source.demo || current.value.demo) {
   modal.value = { title: source.title, text: source.content || source.text, demo }

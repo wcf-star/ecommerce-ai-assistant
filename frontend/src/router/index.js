@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import MainLayout from '../layouts/MainLayout.vue'
 
 const routes = [
+  { path: '/login', redirect: '/market' },
   {
     path: '/',
     component: MainLayout,

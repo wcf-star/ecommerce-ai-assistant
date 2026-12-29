@@ -1,4 +1,7 @@
 <script setup>
+import { useRoute, useRouter } from 'vue-router'
+const route = useRoute()
+const router = useRouter()
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -254,7 +257,19 @@ function productMeta(item) {
   return `${category} | 版本: V${item.version ?? 1}`
 }
 
-onMounted(loadData)
+async function followNotice() {
+  const id = route.query.notice
+  await loadData()
+  if (!id || id !== route.query.notice) return
+  const row = items.value.find(item => String(item.id) === id)
+  if (row) {
+    chooseTab(row.status)
+    openDrawer(row)
+  } else ElMessage.warning('该审核任务已不存在')
+  router.replace({ path: route.path, query: { ...route.query, notice: undefined } })
+}
+onMounted(followNotice)
+watch(() => route.query.notice, id => { if (id && route.name === 'review') followNotice() })
 </script>
 
 <template>
@@ -302,8 +317,10 @@ onMounted(loadData)
           class="date-filter"
           @change="search"
         />
-        <el-button type="primary" class="search-button" @click="search">查询</el-button>
-        <el-button class="reset-button" @click="resetFilters">重置</el-button>
+        <div class="filter-buttons">
+          <el-button type="primary" class="search-button" @click="search">查询</el-button>
+          <el-button class="reset-button" @click="resetFilters">重置</el-button>
+        </div>
         <div class="review-actions">
           <span><el-icon><Clock /></el-icon>待处理 {{ tabCounts.pending_review }} 项</span>
           <el-button :loading="loading" @click="loadData()"><el-icon><Refresh /></el-icon>刷新</el-button>
@@ -673,15 +690,14 @@ onMounted(loadData)
 .review-heading {
   position: relative;
   display: flex;
-  min-height: 0;
-  aspect-ratio: 2560 / 173;
+  min-height: clamp(88px, 6.76vw, 120px);
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   overflow: hidden;
   margin: -14px -22px 14px;
   padding: 10px 22px;
-  background: #e4efff url('../assets/review-header.png') center top / 100% auto no-repeat;
+  background: #e4efff url('../assets/review-header.png') center top / 100% 100% no-repeat;
 }
 
 .review-heading h1 {
@@ -1250,7 +1266,7 @@ onMounted(loadData)
   }
 }
 
-.review-heading { min-height: 88px; }
+.filter-buttons { display: flex; gap: 10px; }
 .review-tabs { overflow-x: auto; }
 .review-tabs button { flex-shrink: 0; white-space: nowrap; }
 .review-filters { padding-inline: 0; gap: 10px; }
@@ -1260,11 +1276,9 @@ onMounted(loadData)
 .review-actions { margin-left: auto; white-space: nowrap; }
 .review-actions > span { padding: 6px 10px; border-radius: 6px; background: #fff6e7; color: #97540b; font-size: 14px; }
 .review-table-scroll { --list-height: clamp(340px, calc(100dvh - 414px), 720px); }
-@media (max-width: 1270px) {
+@media (max-width: 1390px) {
   .review-filters { display: grid; grid-template-columns: minmax(0, 1fr) 148px minmax(260px, 1fr); }
   .keyword-filter,.category-filter { width: 100%; min-width: 0; }
-  .review-filters .reset-button { grid-column: 1; grid-row: 2; margin-left: 88px; }
-  .review-filters .search-button { grid-column: 1; grid-row: 2; }
   .review-actions { grid-column: 2 / -1; grid-row: 2; }
 }
 @media (max-width: 930px) {
@@ -1276,7 +1290,7 @@ onMounted(loadData)
 }
 @media (max-width: 725px) {
   .review-actions { width: 100%; justify-content: space-between; }
-  .review-heading { aspect-ratio: auto; }
+  .filter-buttons { width: 100%; }
   .review-filters .el-button { flex: 1; }
   .review-actions .el-button { flex: none; }
 }

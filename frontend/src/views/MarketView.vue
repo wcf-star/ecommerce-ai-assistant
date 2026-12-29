@@ -275,7 +275,11 @@ function downloadStrategyWord() {
       h1,h2,h3{color:#213e70}table{width:100%;border-collapse:collapse}
       th,td{border:1px solid #dce5f2;padding:8px;text-align:left}
       blockquote{border-left:4px solid #8bb8f5;padding-left:12px;color:#687d9c}
-    </style></head><body>${renderedStrategy.value}</body></html>`
+    @media (max-width: 700px) {
+  .products-heading, .products-heading h2 { flex-wrap: wrap; height: auto; }
+  .products-panel, .source-card, .data-status { min-width: 0; }
+}
+</style></head><body>${renderedStrategy.value}</body></html>`
     const blob = new Blob(['\ufeff', documentHtml], { type: 'application/msword;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -719,13 +723,12 @@ function downloadStrategyWord() {
 .page-heading {
   position: relative;
   display: flex;
-  min-height: 0;
-  aspect-ratio: 2560 / 173;
+  min-height: clamp(88px, 6.76vw, 120px);
   align-items: center;
   overflow: hidden;
   margin: -14px -22px 0;
   padding: 5px 22px;
-  background: #e4efff url('../assets/market-header.png') center top / 100% auto no-repeat;
+  background: #e4efff url('../assets/market-header.png') center top / 100% 100% no-repeat;
 }
 
 .heading-copy {
@@ -2469,5 +2472,9 @@ function downloadStrategyWord() {
   .product-table {
     min-width: 850px;
   }
+}
+@media (max-width: 700px) {
+  .products-heading, .products-heading h2 { flex-wrap: wrap; height: auto; }
+  .products-panel, .source-card, .data-status { min-width: 0; }
 }
 </style>

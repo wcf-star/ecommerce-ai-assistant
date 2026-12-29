@@ -10,6 +10,7 @@ function identity() {
   return key
 }
 const options = () => ({ headers: { 'X-Chat-Key': identity() } })
+export const notificationsApi = () => api.get('/notifications', options())
 export const sessionsApi = () => api.get('/chat/sessions', options())
 export const createApi = () => api.post('/chat/sessions', {}, options())
 export const feedbackApi = (id, data) => api.post('/chat/sessions/' + id + '/feedback', data, options())
@@ -23,7 +24,10 @@ export function ask(id, text, resume, onEvent) {
     socket.onopen = () => socket.send(JSON.stringify({ id, text, resume, key }))
     socket.onmessage = ({ data }) => {
       const event = JSON.parse(data)
-      if (event.type === 'done') resolve(event.message)
+      if (event.type === 'done') {
+        window.dispatchEvent(new Event('notifications-changed'))
+        resolve(event.message)
+      }
       else if (event.type === 'error') reject(new Error(event.text))
       else onEvent(event)
     }
