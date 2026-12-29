@@ -51,3 +51,13 @@ class KnowledgeTests(unittest.TestCase):
         res = self.client.post("imports", data={"category": "商品参数"}, files=files)
         self.assertEqual(res.status_code, 422)
         self.assertEqual(self.client.get("").json(), [])
+
+    def test_page_counts_and_filters(self):
+        files = [("files", (f"guide{i}.txt", f"sample {i}".encode())) for i in range(5)]
+        c = self.client
+        self.assertEqual(c.post("imports", data={"category": "运营策略"}, files=files).status_code, 201)
+        data = c.get("?page=3&size=2").json()
+        self.assertEqual((data["total"], len(data["items"])), (5, 1))
+        self.assertEqual(c.get("?page=1&q=guide3").json()["total"], 1)
+        self.assertEqual(c.get("?folders=true&status=active").json()["counts"], {"运营策略": 5})
+        self.assertEqual(c.get("?page=1&size=101").status_code, 422)

@@ -95,3 +95,15 @@ class AgentTests(unittest.TestCase):
         from app.agents.graph import evidence
         row = dict(title="协议", url="https://example.org/2017", text="查询时间 2026\n条款内容\n原文：2017")
         self.assertEqual(evidence([row]), [{"title": "协议", "text": "条款内容"}])
+
+    def test_shared_resume(self):
+        from app.agents.state_store import snapshot, restore
+        from app.agents.state_store import shared_state
+        with patch("app.agents.state_store.SessionLocal") as db:
+            db.return_value.__enter__.return_value.get.return_value = None
+            with shared_state("test", self.cfg, False, None) as saver:
+                self.assertIsInstance(saver, MemorySaver)
+        build(saver, self.events.append).invoke({**self.request, "question":"转人工"}, self.cfg)
+        other = restore(snapshot(saver, self.cfg), self.cfg)
+        result = build(other, self.events.append).invoke(Command(resume="回复"), self.cfg)
+        self.assertEqual(result["answer"], "人工回复：回复")

@@ -1,70 +1,61 @@
 # Ecommerce AI Assistant
 
-面向电商运营与客服的闭环智能助手：竞品市场分析、上架资料包生成、人工审核、知识库同步和售前客服。
+面向电商运营人员的工作台。用竞品和评价数据生成市场策略，结合自有商品参数生成上架资料。运营人员审核通过后，系统按版本发布知识，智能问答可引用已生效资料。
 
-## 技术栈
+## 文档导航
 
-- Frontend: Vue 3、Element Plus、ECharts、Pinia
-- Backend: FastAPI、SQLAlchemy、WebSocket
-- Agent: LangGraph
-- Storage: MySQL、Chroma、文件存储
-- Async: Celery、Redis
-- Analysis: pandas、Pillow、OpenCV
-- Export: openpyxl、python-docx
+| 任务 | 文档 |
+| --- | --- |
+| 理解模块、数据关系、算法和故障边界 | [技术架构](docs/architecture.md) |
+| 联调 HTTP、WebSocket 和分页 | [接口说明](docs/api-requirements.md) |
+| 初始化环境、导入样本、排查故障 | [开发与数据维护](docs/development.md) |
+| 运维报告任务、检查点、索引和缓存 | [运行机制](docs/runtime-optimizations.md) |
+| 复现测试、验证交付结果 | [验收清单](docs/acceptance.md) |
 
-## 服务端口
+## 本地启动
 
-| 服务 | 地址 |
-|---|---|
-| 前端 | http://localhost:5173 |
-| 后端 API 文档 | http://localhost:8000/docs |
-| Chroma | http://localhost:8001 |
-| MySQL | localhost:3306 |
-| Redis | localhost:6379 |
-
-## 快速启动
+推荐使用 MySQL 8、Chroma、Python 3.10 和支持 Vite 6 的 Node.js 22。本地开发用 Vite 代理 HTTP、WebSocket 和主图。以下命令在仓库根目录的 PowerShell 中执行。
 
 ```powershell
-Copy-Item .env.example .env
-docker compose up --build -d
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+docker compose up -d mysql chromadb
+Set-Location backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-首次启动后访问前端或通过 `http://localhost:8000/api/v1/health` 检查状态。
+先按[配置说明](docs/development.md)准备 backend/.env，确认连接的是目标开发库。MySQL 就绪后在 backend 目录运行：
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.init_db
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+另开终端，从仓库根目录启动前端：
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+打开 [市场分析](http://localhost:5173/market)、[接口文档](http://127.0.0.1:8000/docs) 或 [健康检查](http://127.0.0.1:8000/api/v1/health)。健康检查仅表示 API 进程可访问。新库需要另行导入竞品和运营文档。
 
 ## 项目结构
 
-```text
-backend/app/
-  api/routes/       FastAPI 路由
-  core/             配置、日志、异常
-  db/               数据库连接和迁移
-  models/           SQLAlchemy 实体
-  schemas/          Pydantic 输入输出模型
-  services/         业务服务
-  agents/           LangGraph Agent 与工具
-  tasks/            Celery 异步任务
-  main.py
-frontend/src/
-  api/              HTTP/WebSocket 客户端
-  layouts/          主布局
-  router/           页面路由
-  stores/           Pinia 状态
-  views/            页面
-  components/       通用组件
-docs/               架构和验收说明
-storage/            上传文件与导出文件
-```
+| 路径 | 责任 |
+| --- | --- |
+| backend/app/api/routes | 参数、事务入口、会话归属检查和事件传输 |
+| backend/app/services | 定价、报告、资料生成、审核、检索、后台同步 |
+| backend/app/agents | LangGraph 状态图、技能注册、工具白名单和检查点 |
+| backend/app/models | SQLAlchemy 实体及唯一约束 |
+| backend/scripts、backend/tests | 初始化、数据导入和回归测试 |
+| frontend/src | Vue 3 页面、Element Plus 组件、路由、API 适配与缓存 |
+| frontend/tests | Playwright 浏览器回归 |
+| storage/images | 竞品主图。storage 通过静态路由公开，禁止存放密钥和私有附件 |
 
-## 智能问答开发运行
+## 部署边界
 
-在 backend 目录安装 requirements.txt。已有知识库的环境运行
-`python -m scripts.init_agent` 新增会话表及演示表。新环境运行
-`python -m scripts.init_db` 后再启动 FastAPI。Vite 的 /api 代理需启用 WebSocket。
+当前适用于可信的共享工作区。没有账号登录和角色授权。浏览器访问键只隔离问答会话，审核、策略关联和知识库由工作区共享。订单、库存、物流为演示数据。平台规则仅检索已配置的三个官方协议页面。
 
-- 打开 /chat，选择「新建会话」进入 LangGraph。示例会话仍使用本地静态数据。
-- 服务端读取 MODEL_GATEWAY_BASE_URL、MODEL_GATEWAY_API_KEY、MODEL_NAME 和 EMBEDDING_MODEL_NAME。网关须支持 OpenAI 兼容的工具调用和向量接口。本机已验证 qwen-plus 和 text-embedding-v3。
-- 知识检索会把已生效的文档分块发送至配置的向量网关。问答会把问题、最近十条消息及命中的依据发送至配置的对话网关。部署前确认数据处理权限。
-- 首次检索及文档变更后的检索会同步 Chroma 索引。向量服务异常时退回关键词。订单、库存和物流仅支持演示记录，示例订单 DEMO-20261225。
-- 业务消息、反馈保存在 MySQL。浏览器仅保存会话访问密钥，清除站点数据后不能通过原密钥找回会话。旧版浏览器本地历史未自动上传。
-- LangGraph 检查点保存在 backend/.agent-state/，请置于静态文件目录外。当前按单进程开发环境运行。人工接管由当前工作台操作者完成。多用户上线前需接入账户鉴权、客服角色权限及共享检查点。
-- 回归测试使用 `python -m unittest discover -s tests -v`，不调用线上模型。
+模型网关可能处理商品参数、竞品摘要、运营资料、问题、历史消息和召回片段。启动索引同步前确认处理权限。Redis 和 Celery 有部署配置，现行报告任务由 MySQL 队列和进程内工作线程执行。不要把容器清单当成完整的生产部署验收。

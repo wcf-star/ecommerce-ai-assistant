@@ -1,10 +1,9 @@
 """LLM 分析报告：把结构化统计作为上下文交给模型，输出带证据的 Markdown。"""
 
 import json
-from concurrent.futures import ThreadPoolExecutor
+from sqlalchemy.exc import IntegrityError
+from app.models.runtime import ReportJob
 from datetime import datetime
-from threading import Lock
-from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -187,32 +186,43 @@ def generate_report(category_name: str, refresh: bool = False) -> dict:
     }
 
 
-# 单进程开发服务内合并同品类请求，已完成报告持久化在 MySQL。
-_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="market-report")
-_lock = Lock()
-_jobs = {}
-
-
 def request_report(category: str, refresh=False, job_id=None):
-    with _lock:
-        now = monotonic()
-        for key, (_, future, started) in list(_jobs.items()):
-            if future.done() and now - started > 600:
-                del _jobs[key]
+    with SessionLocal() as db:
         if job_id:
-            job = _jobs.get(job_id)
-            if not job or job[0] != category:
+            job = db.get(ReportJob, job_id)
+            if not job or job.category != category:
                 return {"state": "expired"}
-            token, future = job_id, job[1]
-        else:
-            for token, (name, future, _) in _jobs.items():
-                if name == category and not future.done():
-                    return {"state": "pending", "job": token}
-            if sum(not f.done() for _, f, _ in _jobs.values()) >= 12:
+            return {"state": job.state, "job": job.id, "report": job.result}
+        active = select(ReportJob.id).where(ReportJob.active_category == category)
+        token = db.scalar(active)
+        if not token:
+            if db.scalar(select(func.count()).select_from(ReportJob).where(ReportJob.state == "pending")) >= 12:
                 return {"state": "busy"}
             token = uuid4().hex
-            future = _pool.submit(generate_report, category, refresh)
-            _jobs[token] = (category, future, now)
-    if not future.done():
+            db.add(ReportJob(id=token, category=category, active_category=category,
+                             refresh=refresh, state="pending"))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                token = db.scalar(active)
+                if not token:
+                    raise
         return {"state": "pending", "job": token}
-    return {"state": "done", "report": future.result()}
+
+
+def run_job(token):
+    # Lock only the job row. A terminated worker releases it without losing the queue item.
+    with SessionLocal.begin() as db:
+        job = db.scalar(select(ReportJob).where(ReportJob.id == token,
+                        ReportJob.state == "pending").with_for_update(skip_locked=True))
+        if job is None:
+            return
+        try:
+            job.result = generate_report(job.category, job.refresh)
+            job.state = "done"
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Report generation failed: %s", token)
+            job.state = "failed"
+        job.active_category = None

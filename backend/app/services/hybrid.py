@@ -32,14 +32,19 @@ def embed(texts):
     return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
 
 
-def semantic(query, rows, scope="all"):
+def pieces_for(rows):
     pieces = {}
     for row in rows:
         for piece in fragments(row["content"]):
             key = hashlib.sha256(str((row["id"], row["title"], piece)).encode()).hexdigest()
             pieces[key] = (row, piece)
+    return pieces
+
+
+def sync_index(rows):
+    pieces = pieces_for(rows)
     with lock:
-        store = collection(scope)
+        store = collection("shared-v2")
         existing = set(store.get(include=[])["ids"])
         stale = existing - pieces.keys()
         if stale:
@@ -48,9 +53,20 @@ def semantic(query, rows, scope="all"):
         for start in range(0, len(missing), 10):
             batch = missing[start:start+10]
             vectors = embed([pieces[k][0]["title"] + " " + pieces[k][1] for k in batch])
-            store.upsert(ids=batch, embeddings=vectors)
+            store.upsert(ids=batch, embeddings=vectors,
+                         metadatas=[{"doc": pieces[k][0]["id"]} for k in batch])
+
+
+def semantic(query, rows, scope="all"):
+    pieces = pieces_for(rows)
+    if not pieces:
+        return []
+    store = collection("shared-v2")
+    if store.count():
         result = store.query(query_embeddings=embed([query]), n_results=min(25, len(pieces)),
-                             include=["distances"])
+                             where={"doc": {"$in": [r["id"] for r in rows]}}, include=["distances"])
+    else:
+        return []
     return [(pieces[k], 1 - dist) for k, dist in zip(result["ids"][0], result["distances"][0])
             if k in pieces]
 
@@ -75,4 +91,6 @@ def search(query, rows, scope="all"):
         score = min(1, 0.55 * (prior["score"] if prior else 0) + 0.45 * sim)
         merged[key] = {**row, "snippet": prior["snippet"] if prior and prior["score"] >= sim else piece,
                        "score": round(max(score, prior["score"] if prior else 0), 2)}
+    if not vectors:
+        return ranked, "关键词（索引待同步或无向量匹配）"
     return sorted(merged.values(), key=lambda r: -r["score"])[:20], "关键词 + Chroma 向量"

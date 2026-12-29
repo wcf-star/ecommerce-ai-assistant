@@ -8,9 +8,10 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
-from langgraph.checkpoint.sqlite import SqliteSaver
+from app.agents.state_store import shared_state, snapshot, turn_lock
+from app.models.runtime import GraphState
 from langgraph.types import Command
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.agents.graph import build
 from app.agents.tools import TOOLS
@@ -57,12 +58,21 @@ def view(row, binding=None):
 @router.get("/sessions")
 def sessions(key: Owner):
     with SessionLocal() as db:
-        rows = db.scalars(select(Conversation).where(Conversation.owner == owner_id(key))
-                          .order_by(Conversation.updated_at.desc(), Conversation.started.desc()))
-        bindings = {b.conversation_id: b for b in db.scalars(select(ChatProduct).join(
-            Conversation, Conversation.id == ChatProduct.conversation_id).where(Conversation.owner == owner_id(key)))}
-        return {"products": list(products(db).values()), "sessions": [view(row, bindings.get(row.id)) for row in rows], "model": get_settings().model_name,
+        c = Conversation
+        rows = db.execute(select(c.id, c.started, c.pending, ChatProduct.task_id, ChatProduct.version,
+                          func.substr(c.messages[0]["text"].as_string(), 1, 80).label("preview"))
+                          .outerjoin(ChatProduct, ChatProduct.conversation_id == c.id)
+                          .where(c.owner == owner_id(key)).order_by(c.updated_at.desc(), c.started.desc()))
+        return {"products": list(products(db).values()), "sessions": [
+            dict(id=r.id, start=r.started, pending=r.pending, productId=r.task_id, version=r.version,
+                 preview=r.preview) for r in rows], "model": get_settings().model_name,
                 "tools": list(TOOLS), "demo": {d.name: d.data for d in db.scalars(select(DemoRecord))}}
+
+
+@router.get("/sessions/{cid}/messages")
+def messages(cid: str, key: Owner):
+    with SessionLocal() as db:
+        return load(db, owner_id(key), cid).messages
 
 
 @router.post("/sessions")
@@ -111,19 +121,19 @@ def execute(owner, cid, text, resume, emit):
             trace.append(event)
         emit(event)
 
-    checkpoint_path.parent.mkdir(exist_ok=True)
     config = {"configurable": {"thread_id": cid}, "recursion_limit": 24}
     request = Command(resume=text) if resume else {
         "product": product, "question": text, "history": history, "results": [], "calls": [], "sources": [],
         "answer": "", "retries": 0, "reason": "", "tokens": 0,
     }
     asked = now()
-    with SqliteSaver.from_conn_string(str(checkpoint_path)) as saver:
+    with shared_state(cid, config, resume, checkpoint_path) as saver:
         graph = build(saver, record)
         if resume and not graph.get_state(config).next:
             raise ValueError("没有待处理的中断")
         state = graph.invoke(request, config)
         pending = bool(graph.get_state(config).next)
+        payload = snapshot(saver, config)
     if resume:
         record({"type":"step", "name":"人工确认", "ms":round((perf_counter()-started)*1000), "summary":"已恢复会话"})
     answer = (state.get("reason") or "需要人工处理") + "，已暂停，等待人工回复。" if pending else state["answer"]
@@ -132,6 +142,7 @@ def execute(owner, cid, text, resume, emit):
                "tokens": 0 if resume else state.get("tokens", 0), "human": resume, "paused": pending}
     with SessionLocal.begin() as db:
         row = load(db, owner, cid)
+        db.merge(GraphState(id=cid, payload=payload))
         row.pending = pending
         row.messages = row.messages + ([] if resume else [{"user": True, "text": text, "time": asked}]) + [message]
     return message
@@ -159,7 +170,8 @@ async def chat_ws(ws: WebSocket):
 
             def run():
                 try:
-                    return execute(owner_id(key), cid, text, resume, emit)
+                    with turn_lock(cid):
+                        return execute(owner_id(key), cid, text, resume, emit)
                 finally:
                     emit(None)
 
@@ -169,10 +181,6 @@ async def chat_ws(ws: WebSocket):
                     await ws.send_json(event)
             finally:
                 message = await worker
-            # 先校验再分段送出，避免未核实的内容出现在界面。
-            for i in range(0, len(message["text"]), 8):
-                await ws.send_json({"type": "token", "text": message["text"][i:i+8]})
-                await asyncio.sleep(0.02)
             await ws.send_json({"type": "done", "message": message})
         finally:
             running.discard(cid)

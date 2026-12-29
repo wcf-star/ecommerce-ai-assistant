@@ -1,5 +1,6 @@
-from fastapi import APIRouter, HTTPException, Body, UploadFile
-from sqlalchemy import select
+from fastapi import Query, APIRouter, HTTPException, Body, UploadFile
+from sqlalchemy import select, func
+from sqlalchemy.orm import load_only
 
 from app.db.session import SessionLocal
 from app.models import MaterialDraft
@@ -25,12 +26,19 @@ def submit_for_review(draft_id: int, actor: str = Body(embed=True, max_length=64
 
 
 @router.get("/history")
-def get_material_history():
-    with SessionLocal() as session:
-        drafts = list(session.execute(
-            select(MaterialDraft).order_by(MaterialDraft.created_at.desc(), MaterialDraft.id.desc())
-        ).scalars())
-        return [serialize_history(item) for item in drafts]
+def get_material_history(page: int | None = Query(None, ge=1), status: str = "all"):
+    d = MaterialDraft
+    with SessionLocal() as db:
+        stmt = select(d)
+        if status != "all":
+            stmt = stmt.where(d.status == status)
+        rows = db.scalars(stmt.options(load_only(d.id, d.created_at, d.product, d.position, d.market,
+                          d.audience, d.input_payload, d.status)).order_by(d.created_at.desc(), d.id.desc())
+                          .limit(10).offset(((page or 1)-1)*10))
+        items = [serialize_history(item) for item in rows]
+        if page is None:
+            return items
+        return dict(items=items, total=db.scalar(stmt.with_only_columns(func.count()).select_from(d)))
 
 
 @router.get("/{draft_id}")

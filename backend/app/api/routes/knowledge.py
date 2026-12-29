@@ -1,8 +1,8 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Query, Form, HTTPException, UploadFile
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import select, func, literal, union_all, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.db.session import SessionLocal
@@ -44,9 +44,54 @@ def documents(session, active_only=False):
 
 
 @router.get("")
-def list_documents():
-    with SessionLocal() as session:
-        return sorted(documents(session), key=lambda d: d["updatedAt"], reverse=True)
+def list_documents(page: int | None = Query(None, ge=1), size: int = Query(10, ge=1, le=100),
+                   q: str = "", status: str = "", source: str = "", task: int | None = None,
+                   version: int | None = None, categories: list[str] = Query(default=[]),
+                   tab: str = "", folders: bool = False):
+    k, m = KnowledgeDocument, ManualDocument
+    docs = union_all(
+        select(k.id, literal("review").label("origin"), k.title, k.content, k.category, k.source,
+               k.status, k.task_id, k.version, k.actor, k.updated_at),
+        select(m.id, literal("manual"), m.title, m.content, m.category, literal(m.source),
+               m.status, literal(None), literal(None), literal(m.actor), m.updated_at)
+    ).subquery()
+    c = docs.c
+    stmt = select(docs)
+    if q.strip():
+        stmt = stmt.where(or_(*(field.icontains(q.strip(), autoescape=True)
+                               for field in (c.title, c.content, c.category, c.source))))
+    if task is not None:
+        stmt = stmt.where(c.task_id == task, c.version == version)
+    if status and status != "all":
+        stmt = stmt.where(c.status == status)
+    if source and source != "全部来源":
+        stmt = stmt.where(c.source == source)
+    groups = {"商品知识": ["商品知识", "商品参数", "功能特点", "使用说明"], "常见问题": ["常见问题"],
+              "业务规则": ["售后服务", "物流配送", "配送时效", "运费说明"], "政策文档": ["退换货政策", "保修服务"]}
+    if tab in groups:
+        stmt = stmt.where(c.category.in_(groups[tab]))
+    if categories:
+        stmt = stmt.where(c.category.in_(categories))
+    order = (c.updated_at.desc(), c.origin, c.id.desc())
+    with SessionLocal() as db:
+        if folders:
+            return {"counts": dict(db.execute(stmt.with_only_columns(c.category, func.count())
+                                               .group_by(c.category)).all())}
+        rows = db.execute(stmt.order_by(*order).limit(size).offset(((page or 1)-1)*size))
+        items = [dict(id=f"{d.origin}-{d.id}", title=d.title, content=d.content, category=d.category,
+                      source=d.source, status=d.status, taskId=d.task_id, version=d.version,
+                      updatedBy=d.actor, updatedAt=display_time(d.updated_at)) for d in rows]
+        if page is None:
+            return items
+        total = db.scalar(stmt.with_only_columns(func.count()).select_from(docs))
+        counts, stats = {}, {"total": 0, "pending": 0, "active": 0}
+        for category, state, n in db.execute(select(c.category, c.status, func.count()).group_by(c.category,c.status)):
+            counts[category] = counts.get(category, 0) + n
+            stats[state] = stats.get(state, 0) + n
+            stats["total"] += n
+        recent = [dict(id=f"{d.origin}-{d.id}", title=d.title, updatedAt=display_time(d.updated_at))
+                  for d in db.execute(select(c.origin,c.id,c.title,c.updated_at).order_by(*order).limit(2))]
+        return dict(items=items, total=total, stats=stats, counts=counts, recent=recent)
 
 
 @router.post("/search")

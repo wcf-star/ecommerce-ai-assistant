@@ -40,6 +40,12 @@ class Workflow(unittest.TestCase):
                                 return_value=dict(stats={}, nlp={}, total=0)))
         self.chat = stack.enter_context(patch("app.services.material.chat",
                                            return_value=json.dumps(DATA)))
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def isolated(app):
+            yield
+        stack.enter_context(patch.object(app.router, "lifespan_context", isolated))
         self.client = stack.enter_context(TestClient(app, base_url="http://testserver/api/v1/"))
 
     def test_missing_title_uses_configured_model(self):

@@ -1,7 +1,7 @@
 import { api } from './client'
 
-export async function fetchReviewItems() {
-  return (await api.get('/reviews')).data
+export async function fetchReviewItems(params) {
+  return (await api.get('/reviews', { params })).data
 }
 
 export async function fetchDetails(id) {

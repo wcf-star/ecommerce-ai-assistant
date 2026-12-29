@@ -26,7 +26,7 @@ const reviewTabs = [
   { id: 'draft', label: '草稿箱' },
   { id: 'all', label: '全部' },
 ]
-const categories = computed(() => ['全部分类', ...new Set(items.value.map((item) => item.category))])
+const categories = ref(['全部分类'])
 const actor = ref(localStorage.getItem('workflow-actor') || '')
 const details = ref(null)
 const fields = {
@@ -70,66 +70,56 @@ const editingItem = ref(null)
 const editDialog = ref(false)
 const fullContentDialog = ref(false)
 
-const tabCounts = computed(() => {
-  const counts = { pending_review: 0, reviewing: 0, approved: 0, rejected: 0, draft: 0 }
-  for (const item of items.value) {
-    if (counts[item.status] !== undefined) counts[item.status] += 1
-  }
-  return counts
-})
-
-const filteredItems = computed(() => {
-  const query = keyword.value.trim().toLowerCase()
-  const dateStart = dateRange.value?.[0] ? new Date(dateRange.value[0]).setHours(0, 0, 0, 0) : null
-  const dateEnd = dateRange.value?.[1] ? new Date(dateRange.value[1]).setHours(23, 59, 59, 999) : null
-  return items.value.filter((item) => {
-    const matchesTab = activeTab.value === 'all' || item.status === activeTab.value
-    const matchesCategory = categoryFilter.value === '全部分类' || item.category === categoryFilter.value
-    const matchesKeyword = !query || `${item.name} ${item.summary}`.toLowerCase().includes(query)
-    const created = new Date(String(item.createdAt).replace(' ', 'T')).getTime()
-    const matchesDate = (!dateStart || created >= dateStart) && (!dateEnd || created <= dateEnd)
-    return matchesTab && matchesCategory && matchesKeyword && matchesDate
-  })
-})
-
-const visibleItems = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value
-  return filteredItems.value.slice(start, start + pageSize.value)
-})
+const tabCounts = ref({})
+const total = ref(0)
+const visibleItems = items
+let requestId = 0
+watch([currentPage, pageSize], () => loadData())
 
 const productData = computed(() => selectedRow.value?.data || {})
 const drawerSize = computed(() => (drawerFullscreen.value ? '92%' : '480px'))
 
 async function loadData(keepSelectionId = null) {
+  const id = ++requestId
   loading.value = true
   try {
-    items.value = await fetchReviewItems()
-    const keepId = keepSelectionId ?? selectedRow.value?.id
-    if (keepId != null) {
-      selectedRow.value = items.value.find((item) => item.id === keepId) ?? null
-      if (!selectedRow.value) closeDrawer()
+    const focus = keepSelectionId ?? selectedRow.value?.id
+    const data = await fetchReviewItems({ page: currentPage.value, size: pageSize.value,
+      status: activeTab.value, category: categoryFilter.value, q: keyword.value,
+      start: dateRange.value?.[0], end: dateRange.value?.[1], focus })
+    if (id !== requestId) return
+    items.value = data.items
+    total.value = data.total
+    if (currentPage.value > 1 && !data.items.length) currentPage.value = Math.max(1, Math.ceil(data.total / pageSize.value))
+    tabCounts.value = { pending_review: 0, ...data.counts }
+    categories.value = ['全部分类', ...data.categories.filter(Boolean)]
+    if (focus) {
+      selectedRow.value = data.selected
+      if (!data.selected) closeDrawer()
     }
+    return data.selected
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '审核数据加载失败')
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
 function chooseTab(tab) {
   activeTab.value = tab
-  currentPage.value = 1
+  search()
 }
 
 function search() {
-  currentPage.value = 1
+  if (currentPage.value === 1) loadData()
+  else currentPage.value = 1
 }
 
 function resetFilters() {
   keyword.value = ''
   categoryFilter.value = '全部分类'
   dateRange.value = []
-  currentPage.value = 1
+  search()
 }
 
 function closeDrawer() {
@@ -180,16 +170,10 @@ async function changeStatus(item, action, content, reason, { keepDrawer = true }
     })
     rejectDialog.value = false
     editDialog.value = false
-    await loadData(item.id)
-    chooseTab(result.status)
-    const updated = items.value.find((row) => row.id === item.id) ?? null
-    selectedRow.value = updated
+    activeTab.value = result.status
+    const updated = await loadData(item.id)
     if (keepDrawer && updated) {
       drawerOpen.value = true
-      currentPage.value = Math.max(
-        1,
-        Math.ceil((filteredItems.value.findIndex((row) => row.id === item.id) + 1) / pageSize.value),
-      )
     } else {
       closeDrawer()
     }
@@ -260,9 +244,8 @@ function productMeta(item) {
 
 async function followNotice() {
   const id = route.query.notice
-  await loadData()
+  const row = await loadData(id || null)
   if (!id || id !== route.query.notice) return
-  const row = items.value.find(item => String(item.id) === id)
   if (row) {
     chooseTab(row.status)
     openDrawer(row)
@@ -403,12 +386,12 @@ usePageRefresh('review', () => { if (!route.query.notice) loadData() })
           </table>
         </div>
         <div class="review-pagination">
-          <span>共 {{ filteredItems.length }} 条</span>
+          <span>共 {{ total }} 条</span>
           <el-pagination
             v-model:current-page="currentPage"
             v-model:page-size="pageSize"
             :page-sizes="[10, 20, 50]"
-            :total="filteredItems.length"
+            :total="total"
             layout="prev, pager, next, sizes"
             size="small"
           />
@@ -662,641 +645,7 @@ usePageRefresh('review', () => { if (!route.query.notice) loadData() })
   </section>
 </template>
 
-<style scoped>
-.evidence {
-  max-height: 55vh;
-  overflow: auto;
-  line-height: 1.65;
-}
-
-.evidence pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
-}
-
-.evidence summary {
-  cursor: pointer;
-  color: #2563eb;
-  padding: 6px 0;
-}
-
-.review-page {
-  max-width: 1720px;
-  margin: 0 auto;
-  color: var(--color-text);
-  font-size: 15px;
-  font-weight: 500;
-}
-
-.review-heading {
-  position: relative;
-  display: flex;
-  min-height: clamp(88px, 6.76vw, 120px);
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  overflow: hidden;
-  margin: -14px -22px 14px;
-  padding: 10px 22px;
-  background: #e4efff url('../assets/review-header.png') center top / 100% 100% no-repeat;
-}
-
-.review-heading h1 {
-  margin: 0;
-  color: var(--color-title);
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.review-heading p {
-  margin: 4px 0 0;
-  color: #5e6f8d;
-  font-size: 15px;
-}
-
-.review-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.review-actions > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: #bd7d32;
-  font-weight: 600;
-}
-
-.review-actions > span .el-icon {
-  font-size: 18px;
-}
-
-.review-card {
-  border: 1px solid var(--color-border);
-  border-radius: 13px;
-  background: #fff;
-  box-shadow: 0 3px 12px rgba(37, 76, 133, 0.035);
-}
-
-.review-workspace {
-  padding: 0 14px 14px;
-}
-
-.review-tabs {
-  display: flex;
-  height: 54px;
-  align-items: stretch;
-  gap: 20px;
-  border-bottom: 1px solid #e8edf5;
-}
-
-.review-tabs button {
-  position: relative;
-  min-width: 100px;
-  padding: 0 14px;
-  border: 0;
-  background: transparent;
-  color: #354765;
-  cursor: pointer;
-  font: inherit;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.review-tabs button.active {
-  color: #1769d2;
-  font-weight: 700;
-}
-
-.review-tabs button.active::after {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 3px;
-  border-radius: 3px 3px 0 0;
-  background: #3184e8;
-  content: '';
-}
-
-.review-filters {
-  display: flex;
-  min-height: 76px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 9px;
-  padding: 11px 4px;
-}
-
-.date-filter {
-  width: 280px;
-}
-
-.category-filter {
-  width: 142px;
-}
-
-.keyword-filter {
-  min-width: 220px;
-  flex: 1;
-}
-
-.search-button,
-.reset-button {
-  width: 78px;
-}
-
-.review-filters :deep(.el-input__wrapper),
-.review-filters :deep(.el-select__wrapper),
-.review-filters :deep(.el-date-editor) {
-  min-height: 40px;
-}
-
-.review-table-wrap {
-  min-width: 0;
-  border: 1px solid #e4eaf3;
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.review-table-scroll {
-  overflow-x: auto;
-}
-
-.review-table {
-  width: 100%;
-  min-width: 760px;
-  border-collapse: collapse;
-  color: #344563;
-  font-size: 14px;
-  text-align: left;
-}
-
-.review-table thead {
-  height: 46px;
-  background: #f1f4fb;
-}
-
-.review-table th {
-  color: #273d62;
-  font-size: 15px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.review-table td,
-.review-table th {
-  padding: 12px 14px;
-}
-
-.review-table tbody tr {
-  border-bottom: 1px solid #edf0f5;
-  transition: background-color 0.15s ease;
-}
-
-.review-table tbody tr:hover,
-.review-table tbody tr.selected {
-  background: #eef5ff;
-}
-
-.review-table tbody tr:last-child {
-  border-bottom: 0;
-}
-
-.review-product-col {
-  width: 46%;
-  min-width: 280px;
-}
-
-.date-col {
-  width: 18%;
-  min-width: 120px;
-}
-
-.status-col {
-  width: 16%;
-  min-width: 110px;
-}
-
-.review-actions-col {
-  width: 140px;
-  min-width: 120px;
-}
-
-.date-cell,
-.status-col {
-  white-space: nowrap;
-}
-
-.review-product {
-  display: flex;
-  min-width: 220px;
-  align-items: center;
-  gap: 10px;
-}
-
-.review-product-image {
-  display: grid;
-  width: 54px;
-  height: 54px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 7px;
-  background: linear-gradient(145deg, #edf4ff, #dce8f8);
-  color: #78a1d5;
-}
-
-.review-product-image .el-icon {
-  font-size: 27px;
-}
-
-.review-product-copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.review-product-copy strong {
-  overflow: hidden;
-  color: #273d62;
-  font-size: 15px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.review-product-copy span {
-  color: #6c7d98;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.date-cell {
-  font-variant-numeric: tabular-nums;
-}
-
-.review-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 15px;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.review-status .el-icon {
-  font-size: 15px;
-}
-
-.status-pending_review,
-.status-reviewing,
-.status-draft {
-  background: #fff3e5;
-  color: #cf8734;
-}
-
-.status-approved {
-  background: #e8f7ef;
-  color: #22976b;
-}
-
-.status-rejected {
-  background: #fff0ef;
-  color: #d65b57;
-}
-
-.row-actions {
-  white-space: nowrap;
-}
-
-.text-action {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #2874cc;
-  cursor: pointer;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.text-action:hover {
-  color: #155cad;
-}
-
-.empty-row {
-  height: 90px;
-  color: var(--color-muted);
-  text-align: center;
-}
-
-.review-pagination {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 3px 11px;
-  border-top: 1px solid #edf0f5;
-  color: #586a87;
-  font-size: 13px;
-}
-
-.drawer-panel {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 14px;
-}
-
-.drawer-header h2 {
-  margin: 0;
-  color: #273d62;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.drawer-header button {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: #f3f7fd;
-  color: #4b6285;
-  cursor: pointer;
-}
-
-.drawer-summary {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 14px;
-}
-
-.drawer-summary-image {
-  display: grid;
-  width: 64px;
-  height: 64px;
-  place-items: center;
-  border-radius: 10px;
-  background: linear-gradient(145deg, #dcecff, #9fc5f3);
-  color: #fff;
-}
-
-.drawer-summary-image .el-icon {
-  font-size: 30px;
-}
-
-.drawer-summary-copy {
-  min-width: 0;
-}
-
-.drawer-summary-copy h3 {
-  margin: 0 0 8px;
-  color: #273d62;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.drawer-summary-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.version-chip {
-  color: #6c7d98;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.drawer-actor {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.drawer-actor label {
-  color: #344563;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.drawer-tabs {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
-.drawer-tabs :deep(.el-tabs__header) {
-  margin-bottom: 12px;
-}
-
-.drawer-section {
-  margin-bottom: 18px;
-}
-
-.drawer-section h4 {
-  margin: 0 0 8px;
-  color: #2b4167;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.drawer-title-line {
-  margin: 0;
-  color: #405578;
-  font-size: 14px;
-  line-height: 1.7;
-}
-
-.title-tag,
-.sell-tag {
-  display: inline-flex;
-  margin: 0 6px 6px 0;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: #eef5ff;
-  color: #2c69b6;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.tag-list {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.attr-grid {
-  display: grid;
-  gap: 8px;
-}
-
-.attr-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: #f7f9fc;
-  color: #74839b;
-  font-size: 13px;
-}
-
-.attr-item strong {
-  color: #273d62;
-  font-weight: 600;
-  text-align: right;
-}
-
-.empty-hint {
-  margin: 0;
-  color: #8a98af;
-  font-size: 13px;
-}
-
-.drawer-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #e8edf5;
-}
-
-.drawer-footer-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.reject-button {
-  --el-button-text-color: #d65b57;
-  --el-button-border-color: #f0b6b3;
-  --el-button-hover-text-color: #c24743;
-  --el-button-hover-border-color: #e18d89;
-  --el-button-hover-bg-color: #fff5f4;
-}
-
-.full-content-button {
-  width: 100%;
-  margin-top: 12px;
-  border-color: #d9e6f7;
-  background: #f3f7fd;
-  color: #2c69b6;
-  font-weight: 600;
-}
-
-.dialog-description {
-  margin: 0 0 12px;
-  color: #5e6f8d;
-}
-
-.full-content-title {
-  margin: 0 0 10px;
-  color: var(--color-title);
-}
-
-@media (max-width: 900px) {
-  .review-filters {
-    align-items: flex-end;
-  }
-
-  .keyword-filter {
-    flex-basis: 100%;
-  }
-
-  .date-filter,
-  .category-filter {
-    width: 100%;
-  }
-}
-
-@media (max-width: 600px) {
-  .review-heading {
-    align-items: flex-start;
-    margin-right: -12px;
-    margin-left: -12px;
-    padding: 12px;
-  }
-
-  .review-heading h1 {
-    font-size: 25px;
-  }
-
-  .review-heading p {
-    font-size: 13px;
-  }
-
-
-
-  .review-workspace {
-    padding: 0 8px 10px;
-  }
-
-  .review-tabs {
-    height: 48px;
-    gap: 2px;
-    overflow-x: auto;
-  }
-
-  .review-tabs button {
-    min-width: 0;
-    flex: 1;
-    padding: 0 4px;
-    font-size: 13px;
-  }
-
-  .review-pagination {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-
-.filter-buttons { display: flex; gap: 10px; }
-.review-tabs { overflow-x: auto; }
-.review-tabs button { flex-shrink: 0; white-space: nowrap; }
-.review-filters { padding-inline: 0; gap: 10px; }
-.review-filters :deep(.el-button) { height: 40px; margin: 0; }
-.review-filters :deep(.el-date-editor) { flex: 0 1 320px; width: 100%; min-width: 0; }
-.review-filters :deep(.el-range-input) { min-width: 0; }
-.review-actions { margin-left: auto; white-space: nowrap; }
-.review-actions > span { padding: 6px 10px; border-radius: 6px; background: #fff6e7; color: #97540b; font-size: 14px; }
-.review-table-scroll { --list-height: clamp(340px, calc(100dvh - 414px), 720px); }
-@media (max-width: 1390px) {
-  .review-filters { display: grid; grid-template-columns: minmax(0, 1fr) 148px minmax(260px, 1fr); }
-  .keyword-filter,.category-filter { width: 100%; min-width: 0; }
-  .review-actions { grid-column: 2 / -1; grid-row: 2; }
-}
-@media (max-width: 930px) {
-  .review-filters { display: flex; align-items: center; }
-  .review-filters .keyword-filter { flex: 1 1 55%; }
-  .category-filter { width: 38%; }
-  .review-filters :deep(.el-date-editor) { flex-basis: 100%; }
-  .review-filters .reset-button { margin: 0; }
-}
-@media (max-width: 725px) {
-  .review-actions { width: 100%; justify-content: space-between; }
-  .filter-buttons { width: 100%; }
-  .review-filters .el-button { flex: 1; }
-  .review-actions .el-button { flex: none; }
-}
-</style>
+<style scoped src="./Review.css"></style>
 
 <style>
 .review-drawer .el-drawer__body {

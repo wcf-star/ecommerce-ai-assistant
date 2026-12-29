@@ -5,8 +5,8 @@ export async function generateProductMaterials(payload) {
   return data
 }
 
-export async function fetchPositioningHistory() {
-  const { data } = await api.get('/materials/history')
+export async function fetchPositioningHistory(params) {
+  const { data } = await api.get('/materials/history', { params })
   return data
 }
 

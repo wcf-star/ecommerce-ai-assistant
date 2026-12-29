@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.db.session import SessionLocal
 from app.models import Category, CompetitorProduct, MarketStats, ProductReview
@@ -49,10 +49,11 @@ def load_category_data(category_name: str) -> tuple[Category | None, list[Compet
 def _persist_stats(category_id: int, payload: dict) -> int:
     with SessionLocal() as session:
         session.execute(select(Category.id).where(Category.id == category_id).with_for_update())
-        latest = session.execute(
-            select(func.max(MarketStats.version)).where(MarketStats.category_id == category_id)
-        ).scalar()
-        version = (latest or 0) + 1
+        latest = session.scalar(select(MarketStats).where(MarketStats.category_id == category_id)
+                                .order_by(MarketStats.version.desc()).limit(1))
+        if latest and latest.payload == payload:
+            return latest.id
+        version = latest.version + 1 if latest else 1
         record = MarketStats(category_id=category_id, version=version, payload=payload)
         session.add(record)
         session.commit()

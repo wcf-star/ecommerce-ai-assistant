@@ -33,22 +33,18 @@ export function importKnowledge(files, category) {
   return api.post('/knowledge/imports', form)
 }
 
-export async function fetchKnowledgeData() {
-  const [{ data: rows }, { data: names }] = await Promise.all([
-    api.get('/knowledge'), api.get('/knowledge/categories'),
+export async function fetchKnowledgeData(params = {}) {
+  const [{ data }, { data: names }] = await Promise.all([
+    api.get('/knowledge', { params: { page: 1, ...params }, paramsSerializer: { indexes: null } }),
+    api.get('/knowledge/categories'),
   ])
   const extra = names.map(name => ({ id: 'custom-' + name, name, children: [] }))
-  const count = name => rows.filter(row => row.category === name).length
+  const count = name => data.counts[name] || 0
   return {
+    ...data,
     categories: [...categories, ...extra].map(category => {
       const children = category.children.map(child => ({ ...child, count: count(child.name) }))
       return { ...category, children, count: count(category.name) + children.reduce((n,c) => n + c.count, 0) }
     }),
-    documents: rows,
-    stats: {
-      total: rows.length,
-      active: rows.filter(d => d.status === 'active').length,
-      pending: rows.filter(d => d.status === 'pending').length,
-    },
   }
 }

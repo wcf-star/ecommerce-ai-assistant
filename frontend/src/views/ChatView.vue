@@ -5,7 +5,7 @@ const route = useRoute()
 const router = useRouter()
 import { watch, computed, nextTick, onMounted, ref } from 'vue'
 import AgentTrace from "../components/AgentTrace.vue"
-import { ask, createApi, sessionsApi, feedbackApi } from "../api/agent"
+import { ask, messagesApi, createApi, sessionsApi, feedbackApi } from "../api/agent"
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowRight, Box, ChatDotRound, Clock, Document, FolderOpened, Link, Notebook,
@@ -21,20 +21,23 @@ const traceOpen = ref(false)
 const selected = ref(null)
 const active = ref('')
 const currentTrace = computed(() => selected.value || current.value.messages.findLast(m => m.trace))
+let followingNotice = false
 async function loadSessions() {
+  followingNotice = true
   try {
     const { data } = await sessionsApi()
     agent.value = data
     sessions.value = [...data.sessions, example()]
-    const target = sessions.value.find(s => s.id === route.query.notice)
-    if (target) select(target)
-    else if (data.sessions.some(s => !s.productId)) select(data.sessions.find(s => !s.productId), true)
+    const target = route.query.notice && sessions.value.find(s => s.id === route.query.notice)
+    if (target) await select(target)
+    else if (data.sessions.some(s => !s.productId)) await select(sessions.value.find(s => !s.productId && !s.demo), true)
     else await create(null, true)
     if (route.query.notice && route.name === 'chat') {
       if (!target) ElMessage.warning('未找到该会话')
       router.replace({ path: route.path, query: { ...route.query, notice: undefined } })
     }
   } catch { ElMessage.error('智能体连接失败，请检查后端服务') }
+  finally { followingNotice = false }
 }
 
 const historyOpen = ref(false)
@@ -63,40 +66,54 @@ async function changeProduct(id) {
   picker.value = false
   await create(id || null, true)
 }
-const scopeDocs = computed(() => library.value.flatMap(g => g.docs).filter(d =>
-  !current.value.productId || (d.taskId === current.value.productId && d.version === current.value.version)))
-const folders = computed(() => library.value.map(group => ({
-  ...group, docs: group.docs.filter(d => scopeDocs.value.includes(d) &&
-    (group.name + d.title + d.content).toLowerCase().includes(query.value.trim().toLowerCase())),
-})).filter(g => g.docs.length))
+const folders = computed(() => library.value.filter(g => g.count))
+function scope() {
+  return { task: current.value.productId || undefined, version: current.value.version || undefined,
+    status: 'active', q: query.value }
+}
+async function openFolder(group, page = 1) {
+  try {
+    const data = await fetchKnowledgeData({ ...scope(), categories: group.names, page })
+    modal.value = { title: group.name, docs: data.items, page, total: data.total, group }
+  } catch { ElMessage.error('加载文档失败') }
+}
 const prompts = computed(() => current.value.demo ? demoPrompts : product.value
   ? ['分析商品竞争力','定价合理吗？','生成推广方案','优化商品标题']
   : ['如何提高转化率？','新品如何推广？','查询淘宝平台规则','如何优化标题？'])
 const historyProduct = ref('all')
 const filteredSessions = computed(() => sessions.value.filter(s => historyProduct.value === 'all' ||
   (!s.demo && (s.productId || 0) === historyProduct.value)))
-const today = computed(() => sessions.value.filter(s => !s.demo && s.messages.length && date(s.start) === date(Date.now())))
+const today = computed(() => sessions.value.filter(s => !s.demo && (s.messages?.length || s.preview) && date(s.start) === date(Date.now())))
 const shortcuts = ['市场分析','价格分析','平台规则检索','竞品对比分析']
 function toolPrompt(name) {
   draft.value = name === '平台规则检索' ? '请检索淘宝平台规则，核实' :
     product.value ? '请对当前商品进行' + name : '请对无线蓝牙耳机进行' + name
 }
-async function refresh() {
+let requestId = 0
+async function refresh(updateProducts = true) {
+  const id = ++requestId
   loading.value = true
   try {
-    const { categories, documents } = await fetchKnowledgeData()
-    if (agent.value) agent.value.products = (await sessionsApi()).data.products
-    library.value = categories.map(group => {
-      const names = [group.name, ...group.children.map(c => c.name)]
-      return { name: group.name, docs: documents.filter(d => d.status === 'active' && names.includes(d.category)) }
-    })
+    const { categories } = await fetchKnowledgeData({ ...scope(), folders: true })
+    if (updateProducts && agent.value) {
+      const { data } = await sessionsApi()
+      agent.value.products = data.products
+      if (!busy.value && !route.query.notice) {
+        sessions.value = [...data.sessions.map(s => s.id === current.value.id ? current.value : s), example()]
+      }
+    }
+    if (id !== requestId) return
+    library.value = categories.map(g => ({ name: g.name, count: g.count, names: [g.name, ...g.children.map(c => c.name)] }))
   } catch { ElMessage.error('知识库加载失败，请点击更新重试') }
-  finally { loading.value = false }
+  finally { if (id === requestId) loading.value = false }
 }
-onMounted(refresh)
+watch([query, () => current.value.productId, () => current.value.version], (_, __, cleanup) => {
+  const timer = setTimeout(() => refresh(false), 180)
+  cleanup(() => clearTimeout(timer))
+}, { immediate: true })
 onMounted(loadSessions)
 watch([() => route.query.notice, busy], ([id, running]) => {
-  if (id && !running && route.name === 'chat') loadSessions()
+  if (id && !running && route.name === 'chat' && !followingNotice) loadSessions()
 })
 
 function show(source, demo = source.demo || current.value.demo) {
@@ -105,7 +122,13 @@ function show(source, demo = source.demo || current.value.demo) {
 function scroll() {
   nextTick(() => { if (feed.value) feed.value.scrollTop = feed.value.scrollHeight })
 }
-function select(session, keepDraft = false) {
+async function select(session, keepDraft = false) {
+  if (!session.messages) {
+    busy.value = true
+    try { session.messages = (await messagesApi(session.id)).data }
+    catch { ElMessage.error('加载会话失败'); return }
+    finally { busy.value = false }
+  }
   selected.value = null
   traceOpen.value = false
   query.value = ""
@@ -170,14 +193,17 @@ async function send(value, resume = false) {
   scroll()
   try {
     const result = await ask(s.id, question, resume, event => {
-      if (event.type === 'start') running.add(event.name)
+      if (event.type === 'start') {
+        running.add(event.name)
+        if (event.name === '生成回答') m.text = ''
+      }
       if (event.type === 'step') {
         running.delete(event.name)
         m.trace.push(event)
         if (event.name === '加载技能' && event.summary !== '基础工具') traceOpen.value = true
       }
       active.value = [...running].map(n => labels[n] || n).join('、') || '处理中'
-      if (event.type === 'token') { active.value = '输出回答'; m.text += event.text }
+      if (event.type === 'token') { active.value = '草稿 · 待校验'; m.text += event.text }
       scroll()
     })
     Object.assign(m, result)
@@ -225,8 +251,8 @@ usePageRefresh('chat', refresh)
           <h2><el-icon><Notebook /></el-icon>{{ current.productId ? "商品知识库" : "全部知识库" }}<button @click="refresh" :disabled="loading"><el-icon :class="{ 'is-loading': loading }"><Refresh /></el-icon>更新</button></h2>
           <el-input v-model="query" clearable placeholder="搜索知识库内容..." />
           <div class="folders">
-            <button v-for="g in folders" :key="g.name" @click="modal = { title: g.name, docs: g.docs }">
-              <el-icon><FolderOpened /></el-icon>{{ g.name }}<small>{{ g.docs.length }} 篇</small><el-icon><ArrowRight /></el-icon>
+            <button v-for="g in folders" :key="g.name" @click="openFolder(g)">
+              <el-icon><FolderOpened /></el-icon>{{ g.name }}<small>{{ g.count }} 篇</small><el-icon><ArrowRight /></el-icon>
             </button>
             <p v-if="!folders.length && !loading">暂无匹配文档</p>
           </div>
@@ -261,7 +287,7 @@ usePageRefresh('chat', refresh)
             <el-option v-for="p in products" :key="p.id" :value="p.id" :label="'#'+p.id+' '+p.name" />
           </el-select>
           <button v-for="s in filteredSessions" :key="s.id" :disabled="busy" @click="select(s)">
-            <span>{{ s.demo ? '【演示】' : s.productId ? '#' + s.productId + ' ' + (lookup(s.productId)?.name || '历史商品') + ' · ' : '通用 · ' }}{{ s.messages[0]?.text || '新会话' }}</span><small>{{ date(s.start) }} {{ time(s.start) }}</small><el-icon><ArrowRight /></el-icon>
+            <span>{{ s.demo ? '【演示】' : s.productId ? '#' + s.productId + ' ' + (lookup(s.productId)?.name || '历史商品') + ' · ' : '通用 · ' }}{{ s.messages?.[0]?.text || s.preview || '新会话' }}</span><small>{{ date(s.start) }} {{ time(s.start) }}</small><el-icon><ArrowRight /></el-icon>
           </button>
         </div>
         <template v-else>
@@ -287,7 +313,7 @@ usePageRefresh('chat', refresh)
                 <button v-if="m.trace" class="trace-link" @click="inspect(m)">
                   {{ active && m === currentTrace ? active + '…' : m.paused ? '等待人工处理' : '执行完成 · ' + m.ms + ' ms' }} <el-icon><ArrowRight /></el-icon>
                 </button>
-                <div v-if="m.text" class="bubble">{{ m.text }}<template v-if="m.inline"><button class="inline" @click="show(m.sources[0])">【{{ m.sources[0].title }}】</button>。</template>
+                <div v-if="m.text" class="bubble"><small v-if="m.trace && m.ms == null">生成中，尚未校验<br /></small>{{ m.text }}<template v-if="m.inline"><button class="inline" @click="show(m.sources[0])">【{{ m.sources[0].title }}】</button>。</template>
                   <div v-else-if="m.sources?.length" class="citation">
                     <div><el-icon><Document /></el-icon>引用来源：</div>
                     <button v-for="r in m.sources" :key="r.id || r.title" @click="show(r)">{{ r.title }}<el-icon><Link /></el-icon></button>
@@ -351,7 +377,7 @@ usePageRefresh('chat', refresh)
             <img src="../assets/chat-earbuds.svg" alt="无线蓝牙耳机" />
             <div>{{ demoProduct }}<strong>¥ 199.00 <small>演示</small></strong><button @click="show(tools[0],true)">查看详情 <el-icon><ArrowRight /></el-icon></button></div>
           </div>
-          <button v-else-if="product" class="ref" @click="modal={title:product.name,docs:scopeDocs}">#{{ product.id }} {{ product.name }}<el-icon><ArrowRight /></el-icon></button>
+          <button v-else-if="product" class="ref" @click="openFolder({ name: product.name })">#{{ product.id }} {{ product.name }}<el-icon><ArrowRight /></el-icon></button>
           <p v-else>暂无关联商品</p>
         </details>
         <details open class="refs">
@@ -368,6 +394,8 @@ usePageRefresh('chat', refresh)
         <p class="body">{{ modal.text }}</p>
         <a v-if="modal.url?.startsWith('https://terms.alicdn.com/')" :href="modal.url" target="_blank" rel="noopener noreferrer">查看官方协议原文 ↗</a>
         <button class="ref" v-for="d in modal.docs" :key="d.id" @click="show(d,false)">{{ d.title }}<el-icon><ArrowRight /></el-icon></button>
+        <el-pagination v-if="modal.total > 10" :total="modal.total" :current-page="modal.page"
+          layout="prev,pager,next" @current-change="openFolder(modal.group, $event)" />
         <p v-if="modal.docs && !modal.docs.length">该分类暂无已生效文档</p>
       </template>
     </el-dialog>

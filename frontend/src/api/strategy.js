@@ -1,55 +1,4 @@
-import { api } from './client'
-
-const attachmentStorageKey = 'market-strategy-attachments'
-
-const strategyMarkdown = `# 市场机会与产品策略报告
-
-> 品类：无线蓝牙耳机  
-> 报告生成时间：2026-12-27
-
-## 一、市场机会判断
-
-### 核心机会：轻量化开放式耳机
-
-用户对佩戴舒适度和续航表现关注度持续提升。开放式、耳夹式产品能够覆盖通勤、办公与轻运动场景，当前竞品在长时间佩戴舒适度和通话降噪方面仍有改善空间。
-
-| 观察维度 | 市场信号 | 策略含义 |
-| --- | --- | --- |
-| 价格带 | 60–100 元需求集中 | 优先测试大众入门价位 |
-| 佩戴体验 | 舒适度相关评价高频 | 强化轻量、稳固、不压耳 |
-| 通话表现 | 通话降噪仍有提升空间 | 将清晰通话作为差异化卖点 |
-
-## 二、建议产品画像
-
-- **产品形态：** 开放式 / 耳夹式
-- **目标用户：** 通勤人群、学生及轻运动用户
-- **建议测试价格带：** 60–100 元
-- **核心卖点：** 轻量舒适、稳定连接、清晰通话、长效续航
-
-## 三、上市与验证建议
-
-1. 首批围绕舒适佩戴和稳定连接制作商品主图及详情页内容。
-2. 通过小批量投放测试 69 元、79 元、99 元三个价格点的点击与转化表现。
-3. 收集首批用户对佩戴、连接和通话体验的反馈，验证核心卖点。
-
-## 四、风险与后续观察
-
-- 重点验证开放式结构在嘈杂环境下的通话清晰度。
-- 对续航、连接稳定性等参数使用可验证的实测数据，避免绝对化承诺。
-- 上述建议为 mock 报告示例；正式接入后由后端分析服务返回完整 Markdown 内容。
-`
-
-function readAttachments() {
-  const serialized = localStorage.getItem(attachmentStorageKey)
-  return serialized ? JSON.parse(serialized) : []
-}
-
-function writeAttachments(attachments) {
-  localStorage.setItem(attachmentStorageKey, JSON.stringify(attachments))
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('strategy-attachments-changed'))
-  }
-}
+import { api, PAGE_TTL } from './client'
 
 export async function fetchMarketStrategyReport(category, refresh, signal) {
   let job
@@ -74,34 +23,49 @@ export async function fetchMarketStrategyReport(category, refresh, signal) {
   }
 }
 
-export async function attachStrategyToPage(report, targetPage) {
-  // Replace with api.post(`/market/strategies/${report.id}/attachments`, { target_page: targetPage }) when available.
-  await new Promise((resolve) => setTimeout(resolve, 160))
-  const attachments = readAttachments()
-  const existing = attachments.find((item) => item.reportId === report.id && item.targetPage === targetPage)
-  if (existing) throw new Error('该策略已添加到目标页面')
+const cache = new Map()
+const oldKey = 'market-strategy-attachments'
+let migration
 
-  const attachment = {
-    id: `${report.id}-${targetPage}-${Date.now()}`,
-    reportId: report.id,
-    title: report.title,
-    category: report.category,
-    markdown: report.markdown,
-    targetPage,
-    createdAt: new Date().toISOString(),
+async function migrateLinks() {
+  const raw = localStorage.getItem(oldKey)
+  if (!raw) return
+  const remaining = []
+  for (const link of JSON.parse(raw)) {
+    try { await saveLink(link.reportId, link.targetPage) }
+    catch (error) { if (error.response?.status !== 409) remaining.push(link) }
   }
-  writeAttachments([...attachments, attachment])
-  return attachment
+  if (remaining.length) localStorage.setItem(oldKey, JSON.stringify(remaining))
+  else localStorage.removeItem(oldKey)
 }
 
-export async function fetchPageStrategyAttachments(targetPage) {
-  await new Promise((resolve) => setTimeout(resolve, 80))
-  return readAttachments().filter((item) => item.targetPage === targetPage)
+function saveLink(id, page) {
+  if (!/^report-\d+$/.test(id)) throw new Error('无效的报告编号')
+  return api.post('/market/attachments/' + id.slice(7), null, { params: { page } })
 }
 
-export async function removePageStrategyAttachment(attachmentId) {
-  const attachments = readAttachments()
-  const nextAttachments = attachments.filter((item) => item.id !== attachmentId)
-  if (nextAttachments.length === attachments.length) throw new Error('找不到已添加的策略')
-  writeAttachments(nextAttachments)
+function changed() {
+  cache.clear()
+  window.dispatchEvent(new Event('strategy-attachments-changed'))
+}
+
+export async function attachStrategyToPage(report, targetPage) {
+  try { await saveLink(report.id, targetPage) }
+  catch (e) { throw new Error(e.response?.data?.detail || e.message) }
+  changed()
+}
+
+export async function fetchPageStrategyAttachments(page) {
+  await (migration ||= migrateLinks().catch(() => { migration = null }))
+  const cached = cache.get(page)
+  if (cached && Date.now() - cached.time < PAGE_TTL) return cached.promise
+  const promise = api.get('/market/attachments', { params: { page } })
+    .then(res => res.data).catch(e => { cache.delete(page); throw e })
+  cache.set(page, { time: Date.now(), promise })
+  return promise
+}
+
+export async function removePageStrategyAttachment(id) {
+  await api.delete('/market/attachments/' + id)
+  changed()
 }

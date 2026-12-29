@@ -11,13 +11,15 @@ from app.services import report
 
 class ReportTests(unittest.TestCase):
     def test_same_job(self):
-        gate = Event()
-        with patch.object(report, "generate_report", side_effect=lambda *_: gate.wait(3)) as mock:
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        db = sessionmaker(engine)
+        with patch.object(report, "SessionLocal", db), patch.object(report, "generate_report", return_value={"id":"ok"}) as mock:
             first = report.request_report("sample")
-            second = report.request_report("sample")
-            gate.set()
-            report._jobs[first["job"]][1].result(timeout=4)
-            self.assertEqual(first, second)
+            self.assertEqual(first, report.request_report("sample"))
+            report.run_job(first["job"])
+            report.run_job(first["job"])
             self.assertEqual(report.request_report("sample", job_id=first["job"])["state"], "done")
             mock.assert_called_once()
 

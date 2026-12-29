@@ -4,12 +4,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.services.workers import lifespan
 from app.api.router import api_router
 from app.core.config import get_settings
 
 settings = get_settings()
 
 app = FastAPI(
+    lifespan=lifespan,
     title="Ecommerce AI Assistant",
     version="0.1.0",
     description="电商运营与智能客服闭环平台",

@@ -7,13 +7,16 @@ export const api = axios.create({
 })
 
 // Only invalidate dependent views. The editor updates its own data after saving.
-const revisions = reactive({ review: 0, materials: 0, knowledge: 0, chat: 0 })
+export const PAGE_TTL = 5 * 60 * 1000
+const revisions = reactive({ market: 0, review: 0, materials: 0, knowledge: 0, chat: 0 })
 
 export function usePageRefresh(page, reload) {
   let seen = revisions[page]
   let active = false
+  let loaded = Date.now()
   function sync() {
-    if (!active || seen === revisions[page]) return
+    if (!active || (seen === revisions[page] && Date.now() - loaded < PAGE_TTL)) return
+    loaded = Date.now()
     seen = revisions[page]
     reload()
   }

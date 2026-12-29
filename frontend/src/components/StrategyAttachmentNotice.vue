@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowRight, Close, Document } from '@element-plus/icons-vue'
@@ -24,7 +24,9 @@ async function loadAttachments() {
   }
   loading.value = true
   try {
-    attachments.value = await fetchPageStrategyAttachments(routePage.value)
+    const page = routePage.value
+    const rows = await fetchPageStrategyAttachments(page)
+    if (routePage.value === page) attachments.value = rows
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '已添加的策略加载失败')
   } finally {
@@ -48,7 +50,11 @@ async function removeAttachment(attachment) {
 }
 
 watch(routePage, loadAttachments)
-onMounted(loadAttachments)
+onMounted(() => {
+  loadAttachments()
+  window.addEventListener('strategy-attachments-changed', loadAttachments)
+})
+onUnmounted(() => window.removeEventListener('strategy-attachments-changed', loadAttachments))
 </script>
 
 <template>
