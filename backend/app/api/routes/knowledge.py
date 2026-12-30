@@ -9,7 +9,7 @@ from app.db.session import SessionLocal
 from app.models.common import display_time
 from app.models.knowledge import KnowledgeCategory, ManualDocument
 from app.models.workflow import KnowledgeDocument
-from app.services.knowledge_import import extract
+from app.services.knowledge_import import MAX_CHARS, extract
 from app.services.hybrid import search
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -28,7 +28,7 @@ class Edit(BaseModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
     category: CategoryName
     status: Literal["active", "pending", "disabled"]
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=15000)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_CHARS)]
 
 
 def documents(session, active_only=False):
@@ -94,6 +94,15 @@ def list_documents(page: int | None = Query(None, ge=1), size: int = Query(10, g
         return dict(items=items, total=total, stats=stats, counts=counts, recent=recent)
 
 
+@router.get("/documents/{origin}-{doc_id}")
+def read_document(origin: Literal["manual", "review"], doc_id: int):
+    with SessionLocal() as db:
+        row = db.get(ManualDocument if origin == "manual" else KnowledgeDocument, doc_id)
+        if not row or row.status != "active":
+            raise HTTPException(404, "文档已停用或不存在")
+        return {"title": row.title, "content": row.content}
+
+
 @router.post("/search")
 def search_knowledge(payload: Search):
     with SessionLocal() as session:
@@ -108,13 +117,39 @@ def categories():
         return list(session.scalars(select(KnowledgeCategory.name).order_by(KnowledgeCategory.id)))
 
 
+BUILTIN = {"商品知识", "商品参数", "使用说明", "功能特点", "售后服务", "退换货政策",
+           "保修服务", "物流配送", "配送时效", "运费说明", "常见问题", "其他问题"}
+
+
+@router.delete("/categories", status_code=204)
+def delete_category(name: CategoryName):
+    if name in BUILTIN:
+        raise HTTPException(409, "内置分类不能删除")
+    with SessionLocal.begin() as session:
+        row = session.scalar(select(KnowledgeCategory).filter_by(name=name).with_for_update())
+        if not row:
+            raise HTTPException(404, "分类不存在")
+        for model in (ManualDocument, KnowledgeDocument):
+            if session.scalar(select(model.id).filter_by(category=row.name).limit(1)):
+                raise HTTPException(409, "分类下仍有文档，请先移至其他分类")
+        session.delete(row)
+
+
 @router.post("/categories", status_code=201)
 def create_category(payload: Category):
+    if payload.name in BUILTIN:
+        raise HTTPException(409, "分类已存在")
     try:
         with SessionLocal.begin() as session:
             session.add(KnowledgeCategory(name=payload.name))
     except IntegrityError as exc:
         raise HTTPException(409, "分类已存在") from exc
+
+
+@router.post("/imports/check")
+def check_file(file: UploadFile):
+    title, body = extract(file)
+    return {"title": title, "length": len(body)}
 
 
 @router.post("/imports", status_code=201)

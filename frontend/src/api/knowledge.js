@@ -23,8 +23,27 @@ export async function searchKnowledge(query) {
 }
 
 export const addKnowledgeCategory = name => api.post('/knowledge/categories', { name })
+export const deleteKnowledgeCategory = name => api.delete('/knowledge/categories', { params: { name } })
 export const updateKnowledgeDocument = (id, changes) => api.patch('/knowledge/documents/' + id, changes)
 export const deleteKnowledgeDocument = id => api.delete('/knowledge/documents/' + id)
+export const getKnowledgeDocument = id => api.get('/knowledge/documents/' + id)
+
+export async function checkKnowledgeFile(file) {
+  if (file.size > 5 * 1024 * 1024) throw new Error('文件超过 5 MB')
+  if (/\.(md|csv|txt)$/i.test(file.name)) {
+    let text
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim() }
+    catch { throw new Error('请将文件另存为 UTF-8 编码') }
+    if (!text || text.includes('\0')) throw new Error('正文为空或含无效字符')
+    const length = Array.from(text).length
+    if (length > 500000) throw new Error('正文共 ' + length + ' 字符，超过 50 万字符限制')
+    return length
+  }
+  if (!/\.(docx|xlsx)$/i.test(file.name)) throw new Error('不支持该文件格式')
+  const form = new FormData()
+  form.append('file', file)
+  return (await api.post('/knowledge/imports/check', form)).data.length
+}
 
 export function importKnowledge(files, category) {
   const form = new FormData()

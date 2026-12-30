@@ -44,6 +44,19 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(c.delete(path).status_code, 204)
         self.assertEqual(len(c.get("").json()), 1)
 
+    def test_delete_category(self):
+        c = self.client
+        name = "活动/夏季"
+        c.post("categories", json={"name": name})
+        self.assertEqual(c.delete("categories", params={"name":"商品参数"}).status_code, 409)
+        self.assertEqual(c.delete("categories", params={"name":name}).status_code, 204)
+        self.assertEqual(c.get("categories").json(), [])
+        self.assertEqual(c.delete("categories", params={"name":name}).status_code, 404)
+        c.post("categories", json={"name": name})
+        c.post("imports", data={"category":name}, files={"files":("demo.md", b"test")})
+        self.assertEqual(c.delete("categories", params={"name":name}).status_code, 409)
+        self.assertEqual(c.get("").json()[0]["content"], "test")
+
     def test_validation(self):
         for q in ("   ", "问" * 201):
             self.assertEqual(self.client.post("search", json={"query": q}).status_code, 422)
@@ -61,3 +74,16 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(c.get("?page=1&q=guide3").json()["total"], 1)
         self.assertEqual(c.get("?folders=true&status=active").json()["counts"], {"运营策略": 5})
         self.assertEqual(c.get("?page=1&size=101").status_code, 422)
+
+    def test_long_markdown(self):
+        c = self.client
+        body = "# 推广\n## 首发\n" + "测" * 16000 + "\n## 后续\n复购提醒"
+        file = ("guide.md", body.encode())
+        self.assertEqual(c.post("imports/check", files={"file":file}).json()["length"], len(body))
+        self.assertEqual(c.get("").json(), [])
+        self.assertEqual(c.post("imports", data={"category":"运营策略"}, files={"files":file}).status_code, 201)
+        self.assertEqual(c.get("").json()[0]["content"], body)
+        hit = c.post("search", json={"query":"复购提醒"}).json()["items"][0]
+        self.assertIn("推广 › 后续", hit["snippet"])
+        for n, status in [(500000, 200), (500001, 422)]:
+            self.assertEqual(c.post("imports/check", files={"file":("test.md", b"a"*n)}).status_code, status)

@@ -5,6 +5,9 @@ from zipfile import ZipFile
 from fastapi import HTTPException
 
 
+MAX_CHARS = 500_000
+
+
 def extract(file):
     name = file.filename or ""
     ext = Path(name).suffix.lower()
@@ -42,6 +45,8 @@ def extract(file):
     except Exception as exc:
         raise HTTPException(422, f"{name} 解析失败，请检查文件格式、大小或 UTF-8 编码") from exc
     text = text.strip()
-    if not text or len(text) > 15000 or "\x00" in text:
-        raise HTTPException(422, f"{name} 需要 1 至 15000 字的有效正文")
-    return Path(name).stem[:160], text
+    if not text or "\x00" in text:
+        raise HTTPException(422, f"{name} 正文为空或含有无效字符")
+    if len(text) > MAX_CHARS:
+        raise HTTPException(422, f"{name} 正文共 {len(text):,} 字符，超过 {MAX_CHARS:,} 字符限制")
+    return Path(name).stem.strip()[:160] or "未命名文档", text

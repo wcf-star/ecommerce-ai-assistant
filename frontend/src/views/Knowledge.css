@@ -140,6 +140,21 @@
   gap: 3px;
 }
 
+.category-row { display: flex; align-items: center; }
+.category-row .category-entry { flex: 1; }
+.category-delete {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  color: #74849c;
+  background: transparent;
+  cursor: pointer;
+}
+.category-delete:hover, .category-delete:focus-visible { color: #cf394b; background: #fff1f1; }
+
 .category-entry {
   display: flex;
   min-width: 0;

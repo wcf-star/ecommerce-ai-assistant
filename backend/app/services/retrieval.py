@@ -18,7 +18,7 @@ def terms(text):
     return tokens
 
 
-def fragments(body):
+def windows(body):
     # 保留同一组问答，分隔无关的参数行。超长段落用重叠窗口避免漏掉跨界词。
     for paragraph in re.split(r"\n(?!答[：:])", body):
         paragraph = paragraph.strip()
@@ -27,6 +27,37 @@ def fragments(body):
             yield ("…" if start else "") + paragraph[start:end] + ("…" if end < len(paragraph) else "")
             if end >= len(paragraph):
                 break
+
+
+def fragments(body):
+    if not re.search(r"(?m)^ {0,3}#{1,6}[ \t]+", body):
+        yield from windows(body)
+        return
+    headings, lines = [], []
+    fence = None
+
+    def flush():
+        prefix = " › ".join(h for _, h in headings)
+        paragraph = "\n".join(lines).strip()
+        lines.clear()
+        for piece in windows(paragraph):
+            yield f"{prefix}\n{piece}" if prefix else piece
+
+    for line in body.splitlines():
+        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})", line)
+        if marker:
+            fence = None if fence == marker[1] else fence or marker[1]
+        heading = None if fence else re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line)
+        if heading:
+            yield from flush()
+            depth = len(heading[1])
+            headings = [(d, h) for d, h in headings if d < depth]
+            headings.append((depth, heading[2].strip()[:80]))
+        elif not line.strip() and not fence:
+            yield from flush()
+        else:
+            lines.append(line)
+    yield from flush()
 
 
 def rank(query, rows):

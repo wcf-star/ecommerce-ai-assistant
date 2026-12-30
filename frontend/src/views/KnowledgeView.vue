@@ -22,7 +22,8 @@ import {
 } from '@element-plus/icons-vue'
 import {
   addKnowledgeCategory,
-  importKnowledge,
+  deleteKnowledgeCategory,
+  importKnowledge, checkKnowledgeFile,
   deleteKnowledgeDocument,
   fetchKnowledgeData,
   updateKnowledgeDocument,
@@ -150,12 +151,22 @@ function shortTime(datetime) {
   return `${date} ${parts[1] ?? ''}`
 }
 
+const checks = ref({})
+const ready = computed(() => importFiles.value.length > 0 &&
+  importFiles.value.every(f => checks.value[f.uid]?.length > 0))
+async function validateFile(file) {
+  checks.value[file.uid] = {}
+  try { checks.value[file.uid] = { length: await checkKnowledgeFile(file.raw) } }
+  catch (e) { checks.value[file.uid] = { error: e.response?.data?.detail || e.message } }
+}
+
 async function importKnowledgeFiles() {
   if (!importFiles.value.length) return ElMessage.warning('请先选择需要导入的文件')
   loading.value = true
   try {
     await importKnowledge(importFiles.value.map(file => file.raw), importCategory.value)
     importDialog.value = false
+    page.value = 1
     chooseTab('全部文档')
     keyword.value = ''
     statusFilter.value = 'all'
@@ -213,6 +224,25 @@ async function removeDocument(document) {
     ElMessage.success('文档已删除')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '文档删除失败')
+  }
+}
+
+async function removeCategory({ name, count }) {
+  if (count) return ElMessage.warning(`「${name}」下还有 ${count} 篇文档，请先移至其他分类`)
+  try {
+    await ElMessageBox.confirm(`确定删除空分类「${name}」吗？`, '删除分类', {
+      confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning',
+    })
+    await deleteKnowledgeCategory(name)
+    if (importCategory.value === name) importCategory.value = '商品参数'
+    if (selectedCategory.value === name) selectedCategory.value = ''
+    categorySearch.value = ''
+    await loadKnowledgeData()
+    ElMessage.success('分类已删除')
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(error.response?.data?.detail || '分类删除失败')
+    await loadKnowledgeData()
   }
 }
 
@@ -287,6 +317,7 @@ usePageRefresh('knowledge', loadKnowledgeData)
             :key="category.id"
             class="category-group"
           >
+            <div class="category-row">
             <button
               class="category-entry"
               :class="{ selected: selectedCategory === category.name }"
@@ -296,6 +327,10 @@ usePageRefresh('knowledge', loadKnowledgeData)
               <el-icon class="category-folder"><component :is="categoryIcon(category)" /></el-icon>
               <span>{{ category.name }}</span><small>({{ category.count }})</small>
             </button>
+            <button v-if="category.id.startsWith('custom-')" class="category-delete"
+              :aria-label="'删除分类：' + category.name" title="删除分类" :disabled="loading"
+              @click="removeCategory(category)"><el-icon><Delete /></el-icon></button>
+            </div>
             <button
               v-for="child in category.children"
               :key="child.id"
@@ -429,19 +464,24 @@ usePageRefresh('knowledge', loadKnowledgeData)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importDialog" title="批量导入知识文档" width="min(520px, 94vw)" destroy-on-close @closed="importFiles = []">
+    <el-dialog v-model="importDialog" title="批量导入知识文档" width="min(520px, 94vw)" destroy-on-close @closed="importFiles = []; checks = {}">
       <el-select v-model="importCategory" aria-label="导入分类" style="margin-bottom: 14px">
         <el-option v-for="category in allCategoryNames" :key="category" :value="category" />
       </el-select>
       <el-upload v-model:file-list="importFiles" drag multiple :auto-upload="false" :disabled="loading"
+        @change="validateFile" :limit="10" :on-exceed="() => ElMessage.warning('每批最多 10 个文件')"
         accept=".docx,.txt,.md,.xlsx,.csv">
         <el-icon class="import-upload-icon"><Upload /></el-icon>
         <div class="el-upload__text">拖拽文件到此处，或 <em>点击上传</em></div>
-        <template #tip><div class="upload-tip">支持 DOCX、XLSX 和 UTF-8 编码的 TXT、MD、CSV。每次最多 10 个文件，每个不超过 5 MB、15000 字。导入后立即生效。</div></template>
+        <template #tip><div class="upload-tip">支持 DOCX、XLSX 和 UTF-8 编码的 TXT、MD、CSV。每次最多 10 个文件，每个不超过 5 MB、50 万字符。导入后可先用关键词检索，向量索引在后台更新。</div></template>
       </el-upload>
+      <div v-for="f in importFiles" :key="f.uid" class="upload-tip" style="overflow-wrap:anywhere">
+        {{ f.name }}　<span v-if="checks[f.uid]?.error" style="color:var(--el-color-danger)">{{ checks[f.uid].error }}</span>
+        <span v-else>{{ checks[f.uid]?.length ? checks[f.uid].length.toLocaleString() + ' 字符，校验通过' : '校验中…' }}</span>
+      </div>
       <template #footer>
         <el-button @click="importDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading" @click="importKnowledgeFiles">开始导入</el-button>
+        <el-button type="primary" :loading="loading"  :disabled="!ready" @click="importKnowledgeFiles">开始导入</el-button>
       </template>
     </el-dialog>
 
@@ -453,7 +493,7 @@ usePageRefresh('knowledge', loadKnowledgeData)
             <el-option v-for="category in allCategoryNames" :key="category" :label="category" :value="category" />
           </el-select>
         </el-form-item>
-        <el-form-item label="正文"><el-input v-model="editingDocument.content" type="textarea" :rows="6" maxlength="15000" /></el-form-item>
+        <el-form-item label="正文"><el-input v-model="editingDocument.content" type="textarea" :rows="6" maxlength="500000" /></el-form-item>
         <el-form-item label="状态">
           <el-select v-model="editingDocument.status" class="full-width">
             <el-option v-for="option in statusOptions.filter((item) => item.value !== 'all')" :key="option.value" :label="option.label" :value="option.value" />

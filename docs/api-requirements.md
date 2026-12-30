@@ -49,13 +49,16 @@
 | --- | --- |
 | GET /knowledge | page、size、q、tab、status、source、categories。重复传 categories 表示多个分类。分页另返 stats、counts、recent |
 | GET /knowledge/categories | 返回自建分类名称，前端合并内置分类 |
+| GET /knowledge/documents/{origin}-{doc_id} | 按 manual 或 review 与数字 ID 读取生效全文，停用或不存在时返回 404 |
+| DELETE /knowledge/categories | 查询参数 name。仅允许删除空的自建分类，成功 204，不存在 404，内置或含文档 409 |
 | POST /knowledge/categories | JSON 传 name，长度 1 至 24。重名 409 |
+| POST /knowledge/imports/check | multipart 字段 file，返回 title、length，不写库 |
 | POST /knowledge/imports | multipart 字段 category 与重复的 files。每批 1 至 10 个文件，成功 201 |
 | PATCH /knowledge/documents/manual-{doc_id} | 完整提交 title、category、content、status。状态 active、pending 或 disabled |
 | DELETE /knowledge/documents/manual-{doc_id} | 仅手工文档，成功 204 |
 | POST /knowledge/search | JSON 传 query，1 至 200 字符。返回 items、mode 等，仅查生效文档 |
 
-商品目录使用 folders=true、status=active、task 和 version，返回匹配分类计数。打开目录时去掉 folders，保留范围参数并传 page。检索测试接口是全库测试，不能代替商品会话隔离测试。上传支持 DOCX、XLSX、TXT、CSV、MD。单文件最多 5 MiB，压缩内容展开后最多 20 MiB，正文最多 15,000 字符。
+商品目录使用 folders=true、status=active、task 和 version，返回匹配分类计数。打开目录时去掉 folders，保留范围参数并传 page。检索测试接口是全库测试，不能代替商品会话隔离测试。上传支持 DOCX、XLSX、TXT、CSV、MD。单文件最多 5 MiB，压缩内容展开后最多 20 MiB，正文最多 500,000 字符。
 
 ## 问答与通知
 

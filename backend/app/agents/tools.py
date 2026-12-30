@@ -34,6 +34,31 @@ SCHEMAS = [{"type": "function", "function": {"name": name, "description": desc,
            for name, desc in TOOLS.items()]
 
 
+def wants_plan(question):
+    if re.search("简短|简要|一句话|简述|只说|简洁|简略", question):
+        return False
+    return bool(re.search(r"新品.{0,6}(?:怎么|如何|怎样)推广|(?:怎么|如何|怎样)推广新品|推广方案|运营方案|推广计划|从零|从0到1|完整流程|详细策略|新品推广[？?。]*$", question))
+
+
+def plan_excerpts(content, budget=8000):
+    """Share context across chapters and subsections instead of taking only the first match."""
+    chapters = re.split(r"(?m)(?=^##\s+)", content)
+    chapters = [c.strip() for c in chapters if c.strip()][:16]
+    limit = budget // max(1, len(chapters)) - 2
+    excerpts = []
+    for chapter in chapters:
+        if len(chapter) <= limit:
+            excerpts.append(chapter)
+            continue
+        sections = re.split(r"(?m)(?=^###\s+)", chapter)[:9]
+        heading = sections.pop(0) if len(sections) > 1 else ""
+        prefix = heading.strip()[:100]
+        size = (limit - len(prefix)) // len(sections) - 3
+        excerpts.append(prefix + "\n" + "\n".join(
+            s.strip()[:size] + ("…" if len(s.strip()) > size else "") for s in sections))
+    return "\n\n".join(excerpts)
+
+
 def execute(name, query, context, product=None, analysis=None):
     if name in ("analyze_market", "analyze_pricing", "compare_products"):
         with SessionLocal() as db:
@@ -64,11 +89,17 @@ def execute(name, query, context, product=None, analysis=None):
     if name == "operation_advice":
         with SessionLocal() as db:
             guides = [r for r in documents(db, active_only=True) if r["category"] == "运营策略"]
-        matches = rank(query, guides) or rank(context.split("\n")[-1], guides)
+        question = context.split("\n")[-1]
+        broad = wants_plan(question)
+        matches = rank(query, guides) or rank(question, guides)
+        if broad and "新品" in question and "推广" in question:
+            matches = rank("新品推广", guides) or matches
         if not matches and re.search("运营策略|运营方案|运营建议", query):
             matches = rank("新品推广", guides)[:1] + rank("转化率", guides)[:1]
         if matches:
-            return [dict(id=r["id"], title=r["title"], text=r["content"], score=r["score"])
+            return [dict(id=r["id"], title=r["title"],
+                         text=plan_excerpts(r["content"]) if broad else
+                         (r["content"] if len(r["content"]) <= 1200 else r["snippet"]), score=r["score"])
                     for r in matches[:2]], "运营策略知识库"
         return [{"id":name, "title":"运营分析方法（建议）", "text":
                  "按目标人群、场景、流量、转化、复购拆解问题，提出可测试的文案或运营方案。明确假设、对照组和观察指标。禁止虚构数据或引用未经核实的平台规则。"}], "运营方法"

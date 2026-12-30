@@ -16,6 +16,8 @@
 
 初始化前确认库名和备份。新库使用 scripts.init_db 创建实体、回填旧资料并写入演示记录。既有知识库单独补对话表可运行 scripts.init_agent。启动生命周期补建运行表。create_all 不负责变更已有列，升级存量结构前需另行审查迁移方案。
 
+既有 MySQL 库升级长文档功能前，在 backend 目录执行 python -m scripts.expand_knowledge，将 knowledge_uploads.content 从 TEXT 扩为 MEDIUMTEXT。新库直接使用新字段类型。
+
 ## 竞品和运营文档
 
 以下在 backend 目录执行，路径替换为实际输入。导入前先在隔离库验证一类商品。原始评价含个人信息时，先脱敏再进入开发库。

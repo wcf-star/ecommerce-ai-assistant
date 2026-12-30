@@ -11,7 +11,7 @@ import {
   ArrowRight, Box, ChatDotRound, Clock, Document, FolderOpened, Link, Notebook,
   Goods, Paperclip, Plus, Position, Refresh, Tickets, Tools, UserFilled, Van, PriceTag,
 } from '@element-plus/icons-vue'
-import { fetchKnowledgeData } from '../api/knowledge'
+import { fetchKnowledgeData, getKnowledgeDocument } from '../api/knowledge'
 import { demoAnswer, demoProduct, example, prompts as demoPrompts, tools } from './chatDemo'
 
 const sessions = ref([example()])
@@ -116,8 +116,21 @@ watch([() => route.query.notice, busy], ([id, running]) => {
   if (id && !running && route.name === 'chat' && !followingNotice) loadSessions()
 })
 
-function show(source, demo = source.demo || current.value.demo) {
+async function show(source, demo = source.demo || current.value.demo) {
   modal.value = { title: source.title, text: source.content || source.text, url: source.url, demo }
+  if (source.content || !/^(manual|review)-\d+$/.test(source.id)) return
+  const dialog = modal.value
+  dialog.loading = true
+  try {
+    const { data } = await getKnowledgeDocument(source.id)
+    dialog.full = data.content
+    dialog.title = data.title
+    dialog.tab = 'full'
+  } catch (error) {
+    dialog.warning = error.response?.status === 404 ? '原文已停用或删除，仅显示当时引用的片段' : '全文加载失败，仅显示引用片段，请重新打开重试'
+  } finally {
+    dialog.loading = false
+  }
 }
 function scroll() {
   nextTick(() => { if (feed.value) feed.value.scrollTop = feed.value.scrollHeight })
@@ -278,7 +291,7 @@ usePageRefresh('chat', refresh)
         <nav>
           <button :class="{ active: !historyOpen }" @click="historyOpen = false; scroll()"><el-icon><ChatDotRound /></el-icon>智能体对话</button>
           <button :class="{ active: historyOpen }" @click="historyOpen = true"><el-icon><Clock /></el-icon>会话记录</button>
-          <button class="new" :disabled="busy" @click="create"><el-icon><Plus /></el-icon>新建会话</button>
+          <button class="new" :disabled="busy" @click="create()"><el-icon><Plus /></el-icon>新建会话</button>
         </nav>
         <div v-if="historyOpen" class="history">
           <p>当前浏览器关联的服务端会话</p>
@@ -388,10 +401,16 @@ usePageRefresh('chat', refresh)
         </template>
       </aside>
     </div>
-    <el-dialog :model-value="!!modal" :title="modal?.title" width="min(520px, 92vw)" @close="modal = null">
+    <el-dialog :model-value="!!modal" :title="modal?.title" width="min(820px, 92vw)" top="6vh" @close="modal = null">
       <template v-if="modal">
         <el-tag v-if="modal.demo">演示数据</el-tag>
-        <p class="body">{{ modal.text }}</p>
+        <small v-if="modal.loading">正在加载全文…</small>
+        <el-alert v-if="modal.warning" :title="modal.warning" type="warning" :closable="false" />
+        <el-radio-group v-if="modal.full" v-model="modal.tab" size="small">
+          <el-radio-button value="full">当前全文</el-radio-button>
+          <el-radio-button value="snippet">回答引用片段</el-radio-button>
+        </el-radio-group>
+        <p :key="modal.tab" class="body">{{ modal.tab === 'full' ? modal.full : modal.text }}</p>
         <a v-if="modal.url?.startsWith('https://terms.alicdn.com/')" :href="modal.url" target="_blank" rel="noopener noreferrer">查看官方协议原文 ↗</a>
         <button class="ref" v-for="d in modal.docs" :key="d.id" @click="show(d,false)">{{ d.title }}<el-icon><ArrowRight /></el-icon></button>
         <el-pagination v-if="modal.total > 10" :total="modal.total" :current-page="modal.page"
