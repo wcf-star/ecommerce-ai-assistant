@@ -14,6 +14,7 @@ from langgraph.types import Command
 from sqlalchemy import select, func
 
 from app.agents.graph import build
+from app.agents.context import conversation_context
 from app.agents.tools import TOOLS
 from app.core.config import get_settings
 from app.db.session import SessionLocal
@@ -113,7 +114,7 @@ def execute(owner, cid, text, resume, emit):
         product = products(db).get(binding.task_id) if binding else None
         if binding and (not product or product["version"] != binding.version):
             raise ValueError("商品版本已更新，请新建会话")
-        history = [{"user": bool(m.get("user")), "text": m["text"][:500]} for m in row.messages[-10:]]
+        history, constraints = conversation_context(row.messages)
     trace = []
 
     def record(event):
@@ -121,10 +122,10 @@ def execute(owner, cid, text, resume, emit):
             trace.append(event)
         emit(event)
 
-    config = {"configurable": {"thread_id": cid}, "recursion_limit": 24}
+    config = {"configurable": {"thread_id": cid}, "recursion_limit": 32}
     request = Command(resume=text) if resume else {
         "product": product, "question": text, "history": history, "results": [], "calls": [], "sources": [],
-        "answer": "", "retries": 0, "reason": "", "tokens": 0,
+        "constraints": constraints, "answer": "", "retries": 0, "reason": "", "tokens": 0,
     }
     asked = now()
     with shared_state(cid, config, resume, checkpoint_path) as saver:

@@ -14,6 +14,55 @@ def msg(text):
 
 
 class AgentTests(unittest.TestCase):
+    def test_conversation_context(self):
+        from app.agents.context import conversation_context, evidence
+        messages = [{"user": True, "text": "预算3000元。面向大学生"},
+                    {"text": "平台京东"}, {"user": True, "text": "预算改成2000元"}]
+        recent, constraints = conversation_context(messages + [{"text": "回复"}] * 12)
+        self.assertEqual(len(recent), 10)
+        self.assertEqual(constraints, {"预算": "预算改成2000元", "人群": "面向大学生"})
+        self.assertEqual(conversation_context([]), ([], {}))
+        rows = [{"title": "A", "text": "长" * 100}, {"title": "B", "text": "短"}]
+        self.assertEqual([r["text"] for r in evidence(rows, 10)], ["长" * 5, "短"])
+        self.assertEqual(len(rows[0]["text"]), 100)
+
+    @patch("app.agents.graph.execute")
+    @patch("app.agents.graph.complete")
+    def test_replan_after_check(self, complete, execute):
+        complete.side_effect = [msg('{"指令":"续航"}'), call("get_product_info"), msg("{}"),
+                                msg("不确定"), msg('{"ok":false,"missing":"续航时长"}'),
+                                call("analyze_market"), msg("{}"), msg("8小时"), msg('{"ok":true}')]
+        execute.side_effect = [([{"id":"1","title":"耳机","text":"型号"}], "本地"),
+                               ([{"id":"2","title":"样本","text":"8小时"}], "本地")]
+        result = self.graph.invoke({**self.request, "constraints": {"预算":"预算200元"}}, self.cfg)
+        self.assertEqual(complete.call_args_list[5].args[1]["待补充"], "续航时长")
+        self.assertIn("预算200元", str(complete.call_args_list[7].args[1]))
+        self.assertEqual(result["answer"], "8小时")
+        self.assertEqual(len(result["sources"]), 2)
+        self.assertEqual(result["replans"], 1)
+
+    @patch("app.agents.graph.execute")
+    @patch("app.agents.graph.complete")
+    def test_timeout_retry(self, complete, execute):
+        complete.side_effect = [msg('{"指令":"续航"}'), call("get_product_info"), call("get_product_info"),
+                                msg("{}"), msg("8小时"), msg('{"ok":true}')]
+        execute.side_effect = [TimeoutError(), ([{"id":"1","title":"耳机","text":"8小时"}], "本地")]
+        result = self.graph.invoke(self.request, self.cfg)
+        self.assertEqual(result["answer"], "8小时")
+        self.assertTrue(result["results"][0]["failed"])
+        self.assertEqual(result["replans"], 1)
+
+    @patch("app.agents.graph.execute")
+    @patch("app.agents.graph.complete")
+    def test_replan_limit(self, complete, execute):
+        complete.side_effect = [msg('{"指令":"耳机"}'), call("get_product_info"),
+                                call("analyze_market"), call("compare_products")]
+        execute.return_value = [], "未命中"
+        result = self.graph.invoke(self.request, self.cfg)
+        self.assertEqual(result["replans"], 2)
+        self.assertEqual(self.graph.get_state(self.cfg).next, ("human",))
+        self.assertEqual(execute.call_count, 3)
+
     def setUp(self):
         self.events = []
         self.graph = build(MemorySaver(), self.events.append)
